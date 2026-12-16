@@ -239,6 +239,14 @@ the source of truth.
      -d '{"tool":"approve_baseline","input":{"verification_id":"VERIFY-0001-001"}}'
    ```
 
+### Agent ticketing
+
+Agents can also file and follow durable tickets (`ASSAY-<n>`) over `POST /mcp/v1` with a
+client key: `file_ticket`, `list_tickets`, `get_ticket`, `comment_ticket`, `update_ticket`,
+`link_ticket_task` and `list_projects`. Closing stays with a human (the Accept button). See
+[docs/agent-ticketing.md](docs/agent-ticketing.md) for key creation, Claude Code, Codex and
+DAEMON setup.
+
 Baselines are also manageable headlessly over API-key HTTP: `GET /baselines`,
 `POST /baselines/set|approve|reject` (body `{"verification_id": "..."}`) — no dashboard needed.
 

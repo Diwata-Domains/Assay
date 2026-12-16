@@ -1,3 +1,13 @@
+## [Unreleased]
+
+### Added
+- agent ticketing: `/mcp/v1` endpoint (POST, `X-Assay-Key`) with seven ticket tools (file, list, get, comment, update, link to task, list projects)
+- ticket comments and store fields, and an Accept action on the dashboard ticket page
+- batch split-out: a ticket sharing a task splits from its batch on a failed verification or a reopen
+- client keys (`assay key create --kind client --project --daily-ticket-limit`) and named projects (`assay project seed`)
+- `ASSAY_PUBLIC_URL` sets the base URL for ticket links
+- client setup guide: `docs/agent-ticketing.md`
+
 ## [0.3.3] — 2026-06-26
 
 ### Bug Fixes
