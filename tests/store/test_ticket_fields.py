@@ -154,3 +154,15 @@ def test_ingest_report_ticket_reporter_is_sdk_project(tmp_path: Path) -> None:
     tickets = store.list_tickets(db_path=Path(app.state.store_db))
     assert len(tickets) == 1
     assert tickets[0]["reporter"] == "sdk:proj-crm"
+
+
+def test_bogus_severity_rejected(tmp_path: Path) -> None:
+    db = _db(tmp_path)
+    with pytest.raises(StoreError):
+        store.insert_ticket("t", "bogus", db_path=db)
+    tid = store.insert_ticket("t", "warning", db_path=db)
+    with pytest.raises(StoreError):
+        store.update_ticket_fields(tid, severity="bogus", db_path=db)
+    t = store.get_ticket(tid, db)
+    assert t is not None
+    assert t["severity"] == "warning"

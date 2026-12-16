@@ -18,6 +18,7 @@ from grain_contracts.verification import Priority, State
 _DEFAULT_DB = Path.home() / ".assay" / "store.db"
 
 _PRIORITY_VALUES = frozenset(p.value for p in Priority)
+_SEVERITY_VALUES = frozenset({"info", "warning", "error", "critical"})
 
 _ALLOWED_TRANSITIONS: dict[State, frozenset[State]] = {
     State.TRIAGE: frozenset({State.TODO, State.CANCELED}),
@@ -630,6 +631,8 @@ def insert_ticket(
     severity_value = _enum_value(severity)
     if priority_value not in _PRIORITY_VALUES:
         raise StoreError(f"invalid priority: {priority_value!r}")
+    if severity_value not in _SEVERITY_VALUES:
+        raise StoreError(f"invalid severity: {severity_value!r}")
     if not title:
         raise StoreError("ticket requires a non-empty title")
     now = _utcnow()
@@ -796,8 +799,11 @@ def update_ticket_fields(
         sets.append("priority = ?")
         params.append(priority_value)
     if severity is not None:
+        severity_value = _enum_value(severity)
+        if severity_value not in _SEVERITY_VALUES:
+            raise StoreError(f"invalid severity: {severity_value!r}")
         sets.append("severity = ?")
-        params.append(_enum_value(severity))
+        params.append(severity_value)
     if labels is not None:
         sets.append("labels = ?")
         params.append(json.dumps(labels) if labels else None)

@@ -32,7 +32,7 @@ def _packet(vid: str, **overrides: object) -> dict[str, object]:
         "verification_id": vid,
         "task_id": None,
         "issue_type": "report",
-        "severity": "medium",
+        "severity": "warning",
         "outcome": "report",
         "summary": f"summary for {vid}",
         "url": "https://example.test/page",
@@ -92,7 +92,7 @@ def test_promotion_row_shape(promo_client: tuple[TestClient, str, Path]) -> None
     row = body["promotions"][0]
     assert row["url"] == "https://example.test/page"
     assert row["summary"] == "summary for v_prom"
-    assert row["severity"] == "medium"
+    assert row["severity"] == "warning"
     assert row["user_comment"] == "please check this"
     assert row["kind"] == "report"
     assert row["remediation"] == "bump the z-index on the modal"
