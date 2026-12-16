@@ -918,12 +918,13 @@ def reopen_ticket(
     ticket_id: str,
     db_path: Optional[Path] = None,  # noqa: UP007
 ) -> None:
-    """Reopen the SAME ticket back to ``in_progress`` (1:1 reopen, founder-ruled 2026-07-17).
+    """Reopen the SAME ticket back to ``in_progress`` (founder-ruled 2026-07-17).
 
     Legal from ``in_review`` (a human disputes the proposed close) and from ``done``
     (a regression resurfaces after confirm). Reopening never mints a new ticket or
-    Grain task — the ticket<->task 1:1 holds, so the ticket returns to ``in_progress``
-    where the existing task resumes. This is deliberately outside
+    Grain task: a ticket alone on its task returns to ``in_progress`` where the existing
+    task resumes. A ticket that shares its task (CP-008 batch) is split out instead, via
+    ``split_ticket_out``; callers choose with ``is_batched``. This is deliberately outside
     ``_ALLOWED_TRANSITIONS`` (which stays the forward-only CP-006 machine).
     """
     path = db_path or _DEFAULT_DB
@@ -942,6 +943,66 @@ def reopen_ticket(
             )
     except sqlite3.Error as exc:
         raise StoreError(f"reopen_ticket failed: {exc}") from exc
+
+
+_SPLITTABLE_STATES: frozenset[State] = frozenset({State.IN_PROGRESS, State.IN_REVIEW, State.DONE})
+
+
+def tickets_sharing_task(
+    grain_task_id: str,
+    db_path: Optional[Path] = None,  # noqa: UP007
+) -> list[str]:
+    """Return the ids of every ticket bound to ``grain_task_id`` (a CP-008 batch)."""
+    path = db_path or _DEFAULT_DB
+    if not path.exists():
+        return []
+    try:
+        with _connect(path) as conn:
+            rows = conn.execute(
+                "SELECT id FROM tickets WHERE grain_task_id = ? ORDER BY created_at, id",
+                (grain_task_id,),
+            ).fetchall()
+    except sqlite3.Error as exc:
+        raise StoreError(f"tickets_sharing_task failed: {exc}") from exc
+    return [str(r["id"]) for r in rows]
+
+
+def is_batched(
+    ticket: dict[str, object],
+    db_path: Optional[Path] = None,  # noqa: UP007
+) -> bool:
+    """True when the ticket's task is set and shared with at least one other ticket."""
+    task_id = ticket.get("grain_task_id")
+    if not task_id:
+        return False
+    return any(tid != ticket.get("id") for tid in tickets_sharing_task(str(task_id), db_path))
+
+
+def split_ticket_out(
+    ticket_id: str,
+    db_path: Optional[Path] = None,  # noqa: UP007
+) -> None:
+    """Remove a ticket from its batch: clear ``grain_task_id`` and return it to ``todo``.
+
+    Legal from ``in_progress``, ``in_review`` and ``done``. Deliberately outside
+    ``_ALLOWED_TRANSITIONS``, like ``reopen_ticket``.
+    """
+    path = db_path or _DEFAULT_DB
+    try:
+        with _connect(path) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT state FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
+            if row is None:
+                raise StoreError(f"ticket {ticket_id} not found")
+            current = _coerce_state(row["state"])
+            if current not in _SPLITTABLE_STATES:
+                raise StoreError(f"illegal split from {current.value}")
+            conn.execute(
+                "UPDATE tickets SET grain_task_id = NULL, state = ?, updated_at = ? WHERE id = ?",
+                (State.TODO.value, _utcnow(), ticket_id),
+            )
+    except sqlite3.Error as exc:
+        raise StoreError(f"split_ticket_out failed: {exc}") from exc
 
 
 def list_packets_for_ticket(

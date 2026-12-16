@@ -312,8 +312,10 @@ def _wire_ticket(
     A fresh finding (`kind="report"`, no incoming ticket) mints a durable ticket in
     ``triage`` so the loop has a stable ``ASSAY-<n>`` to close back onto. A returned
     verdict (`kind="verification"`) advances the owning ticket: a PASS proposes closure
-    (``in_progress -> in_review``); a FAIL holds it at ``in_progress`` because Grain
-    reopens the SAME task (ticket<->task stays 1:1). All ticket writes are best-effort:
+    (``in_progress -> in_review``). A FAIL on a ticket alone on its task holds it at
+    ``in_progress`` because Grain reopens the SAME task; a FAIL on a ticket that shares its
+    task with others (CP-008 batch) splits only that ticket out: its task is cleared and it
+    returns to ``todo``. All ticket writes are best-effort:
     a store failure must not fail the ingest that already persisted the packet.
     """
     from assay.store.db import (
@@ -322,7 +324,9 @@ def _wire_ticket(
         advance_ticket,
         get_ticket,
         insert_ticket,
+        is_batched,
         set_source_ticket_id,
+        split_ticket_out,
     )
 
     db = Path(store_db).expanduser()
@@ -334,6 +338,12 @@ def _wire_ticket(
             outcome = str(packet.get("outcome", ""))
             if outcome == "pass" and ticket.get("state") == State.IN_PROGRESS.value:
                 advance_ticket(str(source_ticket_id), State.IN_REVIEW, db)
+            elif (
+                outcome == "fail"
+                and ticket.get("state") == State.IN_PROGRESS.value
+                and is_batched(ticket, db)
+            ):
+                split_ticket_out(str(source_ticket_id), db)
         elif payload.kind == "report" and not source_ticket_id:
             raw_project_id = packet.get("project_id")
             ticket_id = insert_ticket(

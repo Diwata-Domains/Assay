@@ -31,6 +31,7 @@ from assay.store.db import (
     get_baseline_for_url,
     get_packet,
     get_ticket,
+    is_batched,
     list_baselines,
     list_packets_for_ticket,
     list_packets_page,
@@ -39,6 +40,7 @@ from assay.store.db import (
     reopen_ticket,
     set_baseline,
     set_review_status,
+    split_ticket_out,
 )
 
 router = APIRouter(prefix="/api")
@@ -214,8 +216,9 @@ async def api_baseline_png(request: Request, verification_id: str) -> FileRespon
 # the linked verification packets. Actions map onto the CP-006 lifecycle:
 # propose-close (in_progress -> in_review), confirm-close (in_review -> done),
 # cancel (any non-terminal -> canceled) via the forward-only `advance_ticket`,
-# and reopen (in_review|done -> in_progress, same ticket — the 1:1 ruling) via
-# `reopen_ticket`.
+# and reopen (in_review|done -> in_progress, same ticket) via `reopen_ticket`,
+# or, for a ticket batched on a shared task (CP-008), split out to todo via
+# `split_ticket_out`.
 
 _EMPTY_EVIDENCE: dict[str, object] = {
     "packet_count": 0,
@@ -303,7 +306,10 @@ async def api_ticket_action(
         raise HTTPException(status_code=404, detail=f"ticket {ticket_id} not found")
     try:
         if body.action == "reopen":
-            reopen_ticket(ticket_id, db)
+            if ticket.get("state") in ("in_review", "done") and is_batched(ticket, db):
+                split_ticket_out(ticket_id, db)
+            else:
+                reopen_ticket(ticket_id, db)
         else:
             advance_ticket(ticket_id, _TICKET_ACTIONS[body.action], db)
     except StoreError as exc:
