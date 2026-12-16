@@ -60,7 +60,13 @@ logger = logging.getLogger("assay.ingest")
 
 
 @asynccontextmanager
-async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+async def _lifespan(application: FastAPI) -> AsyncIterator[None]:
+    # Migrate the schema before serving: every ticket read selects columns an older
+    # DB lacks (description/reporter/source/labels), so a deploy over an existing
+    # store would 500 until some other path happened to call init_db.
+    from assay.store.db import init_db
+
+    init_db(Path(application.state.store_db).expanduser())
     async with mcp_v1.lifespan():
         yield
 
