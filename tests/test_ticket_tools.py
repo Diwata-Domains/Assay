@@ -76,16 +76,26 @@ def test_file_ticket_ignores_identity_and_state_args(store: Path, pid: str) -> N
 
 def test_file_ticket_unknown_project_lists_valid_ones(store: Path, pid: str) -> None:
     with pytest.raises(TicketToolError, match="Alpha"):
-        _file(store, pid, project="Nope")
+        _call("file_ticket", _caller(None), {"title": "t", "project": "Nope"}, store)
 
 
 def test_file_ticket_project_by_name_case_insensitive(store: Path, pid: str) -> None:
     other = db.insert_project("Beta", db_path=store)
-    out = _file(store, pid, project="beta")
+    out = _call("file_ticket", _caller(None), {"title": "t", "project": "beta"}, store)
     t = db.get_ticket(out["id"], store)
     assert t is not None
     assert t["project_id"] == other
     assert out["project"] == "Beta"
+
+
+def test_bound_key_project_wins_over_project_argument(store: Path, pid: str) -> None:
+    """Spec section 2: a key bound to a project files there whatever `project` says."""
+    db.insert_project("Beta", db_path=store)
+    out = _file(store, pid, project="beta")
+    t = db.get_ticket(out["id"], store)
+    assert t is not None
+    assert t["project_id"] == pid
+    assert out["project"] == "Alpha"
 
 
 def test_file_ticket_size_limits(store: Path, pid: str) -> None:

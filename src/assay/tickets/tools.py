@@ -255,7 +255,11 @@ def _file_ticket(caller: KeyMatch, args: dict[str, Any], db_path: Path, public_u
     if parent_id is not None and db.get_ticket(parent_id, db_path) is None:
         raise TicketToolError(f"parent ticket {parent_id} not found")
     project_ref = _str_arg(args, "project")
-    project_id = _resolve_project_id(project_ref, db_path) if project_ref else caller.project_id
+    # Spec section 2: a bound key's project wins over any argument.
+    if caller.project_id is not None:
+        project_id: Optional[str] = caller.project_id  # noqa: UP007
+    else:
+        project_id = _resolve_project_id(project_ref, db_path) if project_ref else None
 
     since = (datetime.now(timezone.utc) - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
     if db.count_tickets_by_reporter_since(caller.label, since, db_path) >= caller.daily_ticket_limit:
