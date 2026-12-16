@@ -971,11 +971,26 @@ def is_batched(
     ticket: dict[str, object],
     db_path: Optional[Path] = None,  # noqa: UP007
 ) -> bool:
-    """True when the ticket's task is set and shared with at least one other ticket."""
+    """True when the ticket's task is set and shared with at least one other live ticket.
+
+    Canceled siblings don't count: a ticket whose only batchmate was canceled is alone on
+    its task and keeps it on reopen.
+    """
     task_id = ticket.get("grain_task_id")
     if not task_id:
         return False
-    return any(tid != ticket.get("id") for tid in tickets_sharing_task(str(task_id), db_path))
+    path = db_path or _DEFAULT_DB
+    if not path.exists():
+        return False
+    try:
+        with _connect(path) as conn:
+            row = conn.execute(
+                "SELECT 1 FROM tickets WHERE grain_task_id = ? AND id != ? AND state != ? LIMIT 1",
+                (str(task_id), str(ticket.get("id")), State.CANCELED.value),
+            ).fetchone()
+    except sqlite3.Error as exc:
+        raise StoreError(f"is_batched failed: {exc}") from exc
+    return row is not None
 
 
 def split_ticket_out(

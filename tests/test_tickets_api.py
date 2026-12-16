@@ -22,6 +22,7 @@ from assay._vendor.warden import WardenConfig, issue_token
 from assay.auth.admin import hash_password
 from assay.ingest.app import app as ingest_app
 from assay.store.db import (
+    get_ticket,
     init_db,
     insert_packet,
     insert_ticket,
@@ -263,3 +264,33 @@ def test_action_on_unknown_ticket_404(tmp_path: Path, monkeypatch: pytest.Monkey
     client = _setup(tmp_path, monkeypatch)
     r = client.post("/api/tickets/ASSAY-999/action", json={"action": "confirm-close"})
     assert r.status_code == 404
+
+
+def test_canceled_sibling_does_not_count_as_batchmate_on_reopen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A done ticket whose only batchmate was canceled is alone: reopen keeps its task."""
+    client = _setup(tmp_path, monkeypatch)
+    db = tmp_path / "store.db"
+    done_id = insert_ticket(
+        "a", "error", state=State.DONE, grain_task_id="TASK-0077", db_path=db
+    )
+    insert_ticket("b", "error", state=State.CANCELED, grain_task_id="TASK-0077", db_path=db)
+    r = client.post(f"/api/tickets/{done_id}/action", json={"action": "reopen"})
+    assert r.status_code == 200
+    assert r.json() == {"id": done_id, "state": "in_progress"}
+    assert get_ticket(done_id, db)["grain_task_id"] == "TASK-0077"
+
+
+def test_live_sibling_still_splits_on_reopen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _setup(tmp_path, monkeypatch)
+    db = tmp_path / "store.db"
+    done_id = insert_ticket(
+        "a", "error", state=State.DONE, grain_task_id="TASK-0078", db_path=db
+    )
+    insert_ticket("b", "error", state=State.IN_PROGRESS, grain_task_id="TASK-0078", db_path=db)
+    r = client.post(f"/api/tickets/{done_id}/action", json={"action": "reopen"})
+    assert r.json() == {"id": done_id, "state": "todo"}
+    assert get_ticket(done_id, db)["grain_task_id"] is None
