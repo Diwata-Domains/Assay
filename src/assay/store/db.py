@@ -76,7 +76,21 @@ CREATE TABLE IF NOT EXISTS tickets (
     grain_task_id TEXT,
     parent_id     TEXT REFERENCES tickets(id),
     created_at    TEXT NOT NULL,
-    updated_at    TEXT NOT NULL
+    updated_at    TEXT NOT NULL,
+    description   TEXT NOT NULL DEFAULT '',
+    reporter      TEXT,
+    source        TEXT,
+    labels        TEXT
+)
+"""
+
+_CREATE_TICKET_COMMENTS = """
+CREATE TABLE IF NOT EXISTS ticket_comments (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket_id  TEXT NOT NULL REFERENCES tickets(id),
+    author     TEXT NOT NULL,
+    body       TEXT NOT NULL,
+    created_at TEXT NOT NULL
 )
 """
 
@@ -135,6 +149,7 @@ def init_db(db_path: Optional[Path] = None) -> Path:  # noqa: UP007
         conn.execute(_CREATE_BASELINES)
         conn.execute(_CREATE_CHECK_RESULTS)
         conn.execute(_CREATE_TICKETS)
+        conn.execute(_CREATE_TICKET_COMMENTS)
         conn.execute(_CREATE_PROJECTS)
         conn.execute(_CREATE_PROJECT_ORIGINS)
         try:
@@ -165,6 +180,17 @@ def init_db(db_path: Optional[Path] = None) -> Path:  # noqa: UP007
             conn.execute("ALTER TABLE tickets ADD COLUMN project_id TEXT")
         except sqlite3.OperationalError:
             pass
+        for column in (
+            "description TEXT NOT NULL DEFAULT ''",
+            "reporter TEXT",
+            "source TEXT",
+            "labels TEXT",
+        ):
+            try:
+                conn.execute(f"ALTER TABLE tickets ADD COLUMN {column}")
+            except sqlite3.OperationalError:
+                pass
+        conn.execute("UPDATE tickets SET reporter = 'legacy' WHERE reporter IS NULL")
     return path
 
 
@@ -588,6 +614,10 @@ def insert_ticket(
     parent_id: Optional[str] = None,  # noqa: UP007
     db_path: Optional[Path] = None,  # noqa: UP007
     project_id: Optional[str] = None,  # noqa: UP007
+    description: str = "",
+    reporter: str = "legacy",
+    source: Optional[dict[str, object]] = None,  # noqa: UP007
+    labels: Optional[list[str]] = None,  # noqa: UP007
 ) -> str:
     """Create a ticket with a freshly minted ``ASSAY-<n>`` id. Returns the id.
 
@@ -611,8 +641,9 @@ def insert_ticket(
                 """
                 INSERT INTO tickets
                     (id, title, severity, priority, state, grain_task_id,
-                     parent_id, created_at, updated_at, project_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     parent_id, created_at, updated_at, project_id,
+                     description, reporter, source, labels)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     ticket_id,
@@ -625,11 +656,30 @@ def insert_ticket(
                     now,
                     now,
                     project_id,
+                    description,
+                    reporter,
+                    json.dumps(source) if source else None,
+                    json.dumps(labels) if labels else None,
                 ),
             )
     except sqlite3.Error as exc:
         raise StoreError(f"insert_ticket failed: {exc}") from exc
     return ticket_id
+
+
+_TICKET_COLUMNS = (
+    "id, title, severity, priority, state, grain_task_id, parent_id, created_at, "
+    "updated_at, project_id, description, reporter, source, labels"
+)
+
+
+def _row_to_ticket(row: sqlite3.Row) -> dict[str, object]:
+    ticket = cast(dict[str, object], dict(row))
+    ticket["description"] = ticket.get("description") or ""
+    ticket["reporter"] = ticket.get("reporter") or "legacy"
+    ticket["source"] = json.loads(str(ticket["source"])) if ticket.get("source") else {}
+    ticket["labels"] = json.loads(str(ticket["labels"])) if ticket.get("labels") else []
+    return ticket
 
 
 def get_ticket(
@@ -643,13 +693,12 @@ def get_ticket(
     try:
         with _connect(path) as conn:
             row = conn.execute(
-                "SELECT id, title, severity, priority, state, grain_task_id, "
-                "parent_id, created_at, updated_at, project_id FROM tickets WHERE id = ?",
+                f"SELECT {_TICKET_COLUMNS} FROM tickets WHERE id = ?",
                 (ticket_id,),
             ).fetchone()
     except sqlite3.Error as exc:
         raise StoreError(f"get_ticket failed: {exc}") from exc
-    return cast(dict[str, object], dict(row)) if row is not None else None
+    return _row_to_ticket(row) if row is not None else None
 
 
 def list_tickets(
@@ -665,20 +714,166 @@ def list_tickets(
         with _connect(path) as conn:
             if state_value is None:
                 rows = conn.execute(
-                    "SELECT id, title, severity, priority, state, grain_task_id, "
-                    "parent_id, created_at, updated_at, project_id FROM tickets "
-                    "ORDER BY created_at DESC"
+                    f"SELECT {_TICKET_COLUMNS} FROM tickets ORDER BY created_at DESC"
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT id, title, severity, priority, state, grain_task_id, "
-                    "parent_id, created_at, updated_at, project_id FROM tickets "
+                    f"SELECT {_TICKET_COLUMNS} FROM tickets "
                     "WHERE state = ? ORDER BY created_at DESC",
                     (state_value,),
                 ).fetchall()
     except sqlite3.Error as exc:
         raise StoreError(f"list_tickets failed: {exc}") from exc
+    return [_row_to_ticket(row) for row in rows]
+
+
+def search_tickets(
+    *,
+    project_id: Optional[str] = None,  # noqa: UP007
+    state: Optional[str] = None,  # noqa: UP007
+    label: Optional[str] = None,  # noqa: UP007
+    reporter: Optional[str] = None,  # noqa: UP007
+    text: Optional[str] = None,  # noqa: UP007
+    limit: int = 20,
+    db_path: Optional[Path] = None,  # noqa: UP007
+) -> list[dict[str, object]]:
+    """Return tickets newest-first matching every given filter.
+
+    ``text`` is a case-insensitive substring match on title or description; ``label``
+    matches one exact label.
+    """
+    path = db_path or _DEFAULT_DB
+    if not path.exists():
+        return []
+    clauses: list[str] = []
+    params: list[object] = []
+    if project_id is not None:
+        clauses.append("project_id = ?")
+        params.append(project_id)
+    if state is not None:
+        clauses.append("state = ?")
+        params.append(_coerce_state(state).value)
+    if reporter is not None:
+        clauses.append("reporter = ?")
+        params.append(reporter)
+    if label is not None:
+        clauses.append("EXISTS (SELECT 1 FROM json_each(COALESCE(labels, '[]')) WHERE value = ?)")
+        params.append(label)
+    if text:
+        escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        clauses.append("(title LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\')")
+        params.extend([f"%{escaped}%", f"%{escaped}%"])
+    where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+    params.append(limit)
+    try:
+        with _connect(path) as conn:
+            rows = conn.execute(
+                f"SELECT {_TICKET_COLUMNS} FROM tickets {where}"
+                "ORDER BY created_at DESC, CAST(SUBSTR(id, 7) AS INTEGER) DESC LIMIT ?",
+                params,
+            ).fetchall()
+    except sqlite3.Error as exc:
+        raise StoreError(f"search_tickets failed: {exc}") from exc
+    return [_row_to_ticket(row) for row in rows]
+
+
+def update_ticket_fields(
+    ticket_id: str,
+    *,
+    priority: Optional[str] = None,  # noqa: UP007
+    severity: Optional[str] = None,  # noqa: UP007
+    labels: Optional[list[str]] = None,  # noqa: UP007
+    db_path: Optional[Path] = None,  # noqa: UP007
+) -> None:
+    """Update priority, severity and/or labels. Never touches ``state`` or ``grain_task_id``."""
+    path = db_path or _DEFAULT_DB
+    sets: list[str] = []
+    params: list[object] = []
+    if priority is not None:
+        priority_value = _enum_value(priority)
+        if priority_value not in _PRIORITY_VALUES:
+            raise StoreError(f"invalid priority: {priority_value!r}")
+        sets.append("priority = ?")
+        params.append(priority_value)
+    if severity is not None:
+        sets.append("severity = ?")
+        params.append(_enum_value(severity))
+    if labels is not None:
+        sets.append("labels = ?")
+        params.append(json.dumps(labels) if labels else None)
+    sets.append("updated_at = ?")
+    params.extend([_utcnow(), ticket_id])
+    try:
+        with _connect(path) as conn:
+            cur = conn.execute(f"UPDATE tickets SET {', '.join(sets)} WHERE id = ?", params)
+            if cur.rowcount == 0:
+                raise StoreError(f"ticket {ticket_id} not found")
+    except sqlite3.Error as exc:
+        raise StoreError(f"update_ticket_fields failed: {exc}") from exc
+
+
+def insert_ticket_comment(
+    ticket_id: str,
+    author: str,
+    body: str,
+    db_path: Optional[Path] = None,  # noqa: UP007
+) -> int:
+    """Append a comment to a ticket and return its id. Raises StoreError for an unknown ticket."""
+    path = db_path or _DEFAULT_DB
+    try:
+        with _connect(path) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if conn.execute("SELECT 1 FROM tickets WHERE id = ?", (ticket_id,)).fetchone() is None:
+                raise StoreError(f"ticket {ticket_id} not found")
+            cur = conn.execute(
+                "INSERT INTO ticket_comments (ticket_id, author, body, created_at) "
+                "VALUES (?, ?, ?, ?)",
+                (ticket_id, author, body, _utcnow()),
+            )
+            comment_id = cur.lastrowid
+    except sqlite3.Error as exc:
+        raise StoreError(f"insert_ticket_comment failed: {exc}") from exc
+    return int(comment_id or 0)
+
+
+def list_ticket_comments(
+    ticket_id: str,
+    db_path: Optional[Path] = None,  # noqa: UP007
+) -> list[dict[str, object]]:
+    """Return a ticket's comments oldest-first."""
+    path = db_path or _DEFAULT_DB
+    if not path.exists():
+        return []
+    try:
+        with _connect(path) as conn:
+            rows = conn.execute(
+                "SELECT id, ticket_id, author, body, created_at FROM ticket_comments "
+                "WHERE ticket_id = ? ORDER BY id",
+                (ticket_id,),
+            ).fetchall()
+    except sqlite3.Error as exc:
+        raise StoreError(f"list_ticket_comments failed: {exc}") from exc
     return [cast(dict[str, object], dict(row)) for row in rows]
+
+
+def count_tickets_by_reporter_since(
+    reporter: str,
+    since: str,
+    db_path: Optional[Path] = None,  # noqa: UP007
+) -> int:
+    """Count tickets filed by ``reporter`` at or after ``since`` (ISO 8601 UTC, ``_utcnow`` format)."""
+    path = db_path or _DEFAULT_DB
+    if not path.exists():
+        return 0
+    try:
+        with _connect(path) as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM tickets WHERE reporter = ? AND created_at >= ?",
+                (reporter, since),
+            ).fetchone()
+    except sqlite3.Error as exc:
+        raise StoreError(f"count_tickets_by_reporter_since failed: {exc}") from exc
+    return int(row["n"])
 
 
 def advance_ticket(
@@ -827,7 +1022,7 @@ def set_ticket_grain_task_id(
     grain_task_id: str,
     db_path: Optional[Path] = None,  # noqa: UP007
 ) -> None:
-    """Bind a ticket to the Grain ``TASK-####`` minted for it. Ticket<->task stays 1:1 (CP-006 §3)."""
+    """Bind a ticket to the Grain ``TASK-####`` minted for it. Several tickets may share one task (CP-008)."""
     path = db_path or _DEFAULT_DB
     try:
         with _connect(path) as conn:

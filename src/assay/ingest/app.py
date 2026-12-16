@@ -317,6 +317,7 @@ def _wire_ticket(
     a store failure must not fail the ingest that already persisted the packet.
     """
     from assay.store.db import (
+        UNASSIGNED_PROJECT_ID,
         StoreError,
         advance_ticket,
         get_ticket,
@@ -341,6 +342,7 @@ def _wire_ticket(
                 priority=str(packet.get("priority") or "none"),
                 db_path=db,
                 project_id=str(raw_project_id) if raw_project_id is not None else None,
+                reporter=f"sdk:{raw_project_id or UNASSIGNED_PROJECT_ID}",
             )
             set_source_ticket_id(verification_id, ticket_id, db)
     except StoreError:
