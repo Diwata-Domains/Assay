@@ -16,7 +16,18 @@ as `$ASSAY_CLAUDE_KEY`, `$ASSAY_CODEX_KEY` and `$ASSAY_DAEMON_KEY`.
 ## 1. Seed projects
 
 Tickets belong to a named project. Seed the directory names once (idempotent; prints
-`name id created|existing`):
+`name id created|existing`).
+
+**Hosted (production).** The server reads its store from inside the container
+(`/data/store.db`, config `/etc/assay/assay.toml`, service `assay` in
+`products/assay/deploy/docker-compose.yml`), so seed there:
+
+```bash
+cd products/assay/deploy
+docker compose exec assay assay --config /etc/assay/assay.toml project seed <name> [<name> ...]
+```
+
+**Local only** (a dev checkout; writes `~/.assay/`, never the hosted store):
 
 ```bash
 cd products/assay
@@ -28,13 +39,26 @@ uv run assay project seed <name> [<name> ...]
 Each client gets its own key, so revoking one cuts off that client only. The key prints once;
 store it immediately.
 
+**Hosted (production).** Keys live in `/data/keys.json` inside the container, so create
+them there:
+
 ```bash
-uv run assay key create --name claude-code --kind client
-uv run assay key create --name codex --kind client
-uv run assay key create --name daemon --kind client
+cd products/assay/deploy
+docker compose exec assay assay --config /etc/assay/assay.toml key create --name claude-code --kind client
+docker compose exec assay assay --config /etc/assay/assay.toml key create --name codex --kind client
+docker compose exec assay assay --config /etc/assay/assay.toml key create --name daemon --kind client
 ```
 
-Optional: `--project <id-or-name>` binds a key to one project, and `--daily-ticket-limit N`
+**Local only** (writes `~/.assay/keys.json`; a key made this way does NOT work against the
+hosted server):
+
+```bash
+cd products/assay
+uv run assay key create --name claude-code --kind client
+```
+
+Optional: `--project <id-or-name>` binds a key to one project (a bound key always files into
+its own project, whatever `project` an agent passes), and `--daily-ticket-limit N`
 caps tickets per rolling 24 hours (default 50; `file_ticket` returns a `rate limit` error past it). `--format json` is available for scripting.
 
 ## 3. Wire up each client
@@ -80,8 +104,10 @@ DAEMON's skills are `file_assay_ticket` and `list_assay_tickets`.
 ## What agents can and cannot do
 
 Agents can file, list, read, comment on, and update tickets, link a ticket to a Grain task,
-and list projects. They cannot close, cancel or reopen a ticket. `update_ticket` changes only
-priority, severity and labels; it cannot change state.
+and list projects. They cannot propose-close, confirm-close, cancel or reopen a ticket over
+MCP. Propose-close and confirm-close are human actions on the dashboard ticket page, as are
+Accept, cancel and reopen. `update_ticket` changes only priority, severity and labels; it
+cannot change state.
 
 ### Ticket lifecycle
 
@@ -100,11 +126,24 @@ reopen are also human actions.
 Ticket links in responses point at `ASSAY_PUBLIC_URL` (default
 `https://assay.diwata.domains`).
 
-## Batch split-out rule
+## Batch rules
 
-Tickets that share a Grain task are verified together as a batch. If the batch's verification
-fails, or one ticket in it is reopened, that ticket splits out into its own batch so the rest
-are not held back or re-verified.
+Several tickets may share one Grain task (`link_ticket_task` accepts a task that already has
+tickets). Verification is per ticket: a verdict advances only the ticket it names
+(`source_ticket_id`), never its batchmates.
+
+- PASS on an `in_progress` ticket moves that ticket to `in_review`.
+- FAIL on an `in_progress` ticket that shares its task with other live tickets removes it from
+  the task and returns it to `todo`. The others are untouched.
+- Reopening an `in_review` or `done` ticket that shares its task does the same: it loses the
+  task and returns to `todo`.
+- A ticket alone on its task keeps the task: FAIL holds it at `in_progress`, and reopen
+  returns it to `in_progress`, so Grain resumes the same task.
+- Canceled tickets do not count as batchmates, so a ticket whose only batchmate was canceled
+  is alone.
+
+In other words a ticket does not split into a new batch: it leaves the task and must be
+linked to a task again.
 
 ## Local test loop
 
