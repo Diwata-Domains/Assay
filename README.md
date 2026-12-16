@@ -243,7 +243,7 @@ the source of truth.
 
 Agents can also file and follow durable tickets (`ASSAY-<n>`) over `POST /mcp/v1` with a
 client key: `file_ticket`, `list_tickets`, `get_ticket`, `comment_ticket`, `update_ticket`,
-`link_ticket_task` and `list_projects`. Closing stays with a human (the Accept button). See
+`link_ticket_task` and `list_projects`. Filed tickets start in triage; a human Accept moves them to todo, and closing is a human confirm-close. See
 [docs/agent-ticketing.md](docs/agent-ticketing.md) for key creation, Claude Code, Codex and
 DAEMON setup.
 

@@ -35,7 +35,7 @@ uv run assay key create --name daemon --kind client
 ```
 
 Optional: `--project <id-or-name>` binds a key to one project, and `--daily-ticket-limit N`
-caps tickets per day (default 50). `--format json` is available for scripting.
+caps tickets per rolling 24 hours (default 50; `file_ticket` returns a `rate limit` error past it). `--format json` is available for scripting.
 
 ## 3. Wire up each client
 
@@ -80,8 +80,22 @@ DAEMON's skills are `file_assay_ticket` and `list_assay_tickets`.
 ## What agents can and cannot do
 
 Agents can file, list, read, comment on, and update tickets, link a ticket to a Grain task,
-and list projects. They cannot close, cancel or reopen a ticket. Closing is the human's
-**Accept** button on the dashboard ticket page; cancel and reopen are also human actions.
+and list projects. They cannot close, cancel or reopen a ticket. `update_ticket` changes only
+priority, severity and labels; it cannot change state.
+
+### Ticket lifecycle
+
+Call `list_tickets` before filing. `file_ticket` also returns `possible_duplicates` (open
+tickets in the same project with similar titles) as a non-blocking hint; the ticket is filed
+regardless.
+
+triage -> (human **Accept**) -> todo -> (agent `link_ticket_task`) -> in_progress ->
+verification -> in_review -> (human confirm-close) -> done
+
+Filed tickets sit in triage until a human presses **Accept** on the dashboard ticket page.
+Accept moves the ticket to todo, which is what lets an agent call `link_ticket_task`. Accept
+does not close anything: closing is propose-close then a human confirm-close. Cancel and
+reopen are also human actions.
 
 Ticket links in responses point at `ASSAY_PUBLIC_URL` (default
 `https://assay.diwata.domains`).
