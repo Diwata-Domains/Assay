@@ -24,7 +24,7 @@ dependencies = [
     "pillow>=10.0",
     "fastapi>=0.111",
     "jsonschema>=4.23",
-    "mcp>=2.3",
+    "mcp>=2.3,<3",
     "PyJWT>=2.8",
     "python-multipart>=0.0.9",
     # Shared-auth lib `warden` is vendored at src/assay/_vendor/warden (it is not
