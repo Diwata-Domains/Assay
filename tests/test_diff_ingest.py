@@ -11,6 +11,7 @@ from PIL import Image
 
 from assay._vendor.warden import WardenConfig, issue_token
 from assay.auth.admin import hash_password
+from assay.ingest.app import _attach_diff
 from assay.ingest.app import app as ingest_app
 from assay.keys.store import create_key
 from assay.store.db import set_baseline
@@ -70,6 +71,18 @@ def test_ingest_without_baseline_has_no_diff(tmp_path: Path, monkeypatch: pytest
     packets = list_packets(db)
     assert len(packets) == 1
     assert packets[0].get("diff_result") is None
+
+
+def test_optional_diff_failure_is_logged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def fail_baseline(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("simulated baseline failure")
+
+    monkeypatch.setattr("assay.store.db.get_baseline_for_url", fail_baseline)
+    packet: dict[str, object] = {"verification_id": "VERIFY-test"}
+    _attach_diff(packet, "https://example.com", str(tmp_path / "shot.png"), str(tmp_path), str(tmp_path / "store.db"))
+    assert "optional pixel diff failed for verification_id=VERIFY-test (RuntimeError)" in caplog.text
 
 
 def test_ingest_with_baseline_attaches_diff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

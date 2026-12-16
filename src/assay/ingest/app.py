@@ -1310,7 +1310,6 @@ def _attach_diff(
     """Run pixel diff against baseline if one exists for the URL. Mutates packet in-place."""
     from pathlib import Path as _Path
 
-    from assay.diff.engine import DiffError
     from assay.diff.engine import diff_images as _diff
     from assay.store.db import get_baseline_for_url as _get_baseline
     from assay.store.db import init_db as _init
@@ -1338,8 +1337,12 @@ def _attach_diff(
 
         existing = _cast2(list[object], packet.get("artifact_refs", []))
         packet["artifact_refs"] = list(existing) + [result.diff_image_path]
-    except (DiffError, Exception):
-        pass
+    except Exception as exc:
+        logger.warning(
+            "optional pixel diff failed for verification_id=%s (%s)",
+            packet.get("verification_id"),
+            type(exc).__name__,
+        )
 
 
 def _store_ingest_packet(packet: dict[str, object], store_db: str) -> None:
@@ -1349,8 +1352,5 @@ def _store_ingest_packet(packet: dict[str, object], store_db: str) -> None:
     from assay.store.db import insert_packet as _insert
 
     db_path = _Path(store_db).expanduser()
-    try:
-        init_db(db_path)
-        _insert(packet, db_path)
-    except Exception:
-        pass
+    init_db(db_path)
+    _insert(packet, db_path)

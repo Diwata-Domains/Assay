@@ -213,6 +213,9 @@ the source of truth.
    [`src/assay/schemas/sdk_ingest.schema.json`](src/assay/schemas/sdk_ingest.schema.json); the
    stored result conforms to
    [`src/assay/schemas/assay_payload.schema.json`](src/assay/schemas/assay_payload.schema.json).
+   HTTP 200 with `{"status":"accepted"}` follows a successful store insert. A store
+   initialization or insert failure returns HTTP 500; treat that response as unconfirmed
+   persistence. Optional pixel diff failures are logged and do not prevent ingest.
 
 3. **MCP server** — `GET /mcp/tools`, `GET /mcp/manifest`, `POST /mcp/call`. All `/mcp/*` and
    `/baselines*` routes require a valid API key (`X-Assay-Key`). The tools cover the full loop:

@@ -85,7 +85,7 @@ def test_ingest_writes_to_sqlite(tmp_path: Path) -> None:
     assert rows[0]["issue_type"] == "screenshot_evidence"
 
 
-def test_ingest_sqlite_failure_does_not_abort(tmp_path: Path) -> None:
+def test_ingest_sqlite_failure_returns_error(tmp_path: Path) -> None:
     from fastapi.testclient import TestClient
 
     from assay.ingest.app import app as ingest_app
@@ -107,8 +107,8 @@ def test_ingest_sqlite_failure_does_not_abort(tmp_path: Path) -> None:
     }
 
     with patch("assay.store.db.insert_packet", side_effect=Exception("db error")):
-        from fastapi.testclient import TestClient
-        client = TestClient(ingest_app)
+        client = TestClient(ingest_app, raise_server_exceptions=False)
         resp = client.post("/ingest", json=payload, headers={"X-Assay-Key": raw_key})
 
-    assert resp.status_code == 200
+    assert resp.status_code == 500
+    assert "accepted" not in resp.text
