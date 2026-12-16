@@ -2,9 +2,13 @@
 
 This document outlines the planned direction for Assay. It is intentionally high-level — no release dates, no feature promises. It reflects current intent and will change as the project evolves.
 
+**Release state (2026-12-16):** `assay-kit` is version 0.3.3 and the repository carries
+`assay-v0.3.3`. The v0.2.0 and v0.3.0 sections below are historical release plans;
+their individual feature bullets need code-level verification before reuse as current scope.
+
 ---
 
-## Current — v0.2.0
+## Historical — v0.2.0
 
 The developer experience release. Assay gets easier to set up and wire into existing projects.
 
@@ -20,7 +24,7 @@ See [CHANGELOG.md](CHANGELOG.md) for the full list.
 
 ---
 
-## Coming — v0.3.0
+## Historical plan — v0.3.0
 
 The visual verification release. Assay gains a full dashboard, pixel-level diff, and baseline management.
 
