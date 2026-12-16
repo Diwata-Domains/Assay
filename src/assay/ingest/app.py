@@ -9,6 +9,8 @@ import base64
 import html
 import logging
 import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -17,11 +19,13 @@ from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from grain_contracts.verification import State
 from pydantic import BaseModel, field_validator, model_validator
+from starlette.routing import Route
 
 from assay._vendor.warden import (
     WardenConfig,
     clear_session_cookie,
 )
+from assay.api import mcp_v1
 from assay.formatter.formatter import format_sdk_packet
 from assay.formatter.writer import write_packet
 from assay.ingest.cors import DynamicCORSMiddleware
@@ -54,7 +58,14 @@ _SSO_ENABLED = LOGIN_URL.startswith(("http://", "https://"))
 
 logger = logging.getLogger("assay.ingest")
 
-app = FastAPI(title="Assay Ingest")
+
+@asynccontextmanager
+async def _lifespan(_: FastAPI) -> AsyncIterator[None]:
+    async with mcp_v1.lifespan():
+        yield
+
+
+app = FastAPI(title="Assay Ingest", lifespan=_lifespan)
 
 # Browser callers (e.g. a CRM at crm.example.com) hit POST /ingest with the custom
 # X-Assay-Key header, which triggers a CORS preflight. Without CORS handling the app 405s
@@ -109,6 +120,9 @@ from assay.projects.api import router as _projects_router  # noqa: E402
 from assay.promotions.api import router as _promotions_router  # noqa: E402
 
 app.include_router(_mcp_router)
+# Mount alone would 307 the bare "/mcp/v1" to "/mcp/v1/"; the exact route serves it in place.
+app.router.routes.append(Route("/mcp/v1", mcp_v1.asgi_app, include_in_schema=False))
+app.mount("/mcp/v1", mcp_v1.asgi_app)
 app.include_router(_dashboard_api_router)
 app.include_router(_promotions_router)
 app.include_router(_projects_router)

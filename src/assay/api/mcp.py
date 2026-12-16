@@ -72,12 +72,15 @@ async def call_tool(
     x_assay_key: str | None = Header(default=None),
 ) -> dict[str, Any]:
     _require_api_key(request, x_assay_key)
-    store_db = _store_db(request)
-    output_dir = _output_dir(request)
-    inp = body.input
+    return dispatch_verification_tool(
+        body.tool, body.input, store_db=_store_db(request), output_dir=_output_dir(request)
+    )
 
+
+def dispatch_verification_tool(tool: str, inp: dict[str, Any], *, store_db: str, output_dir: str) -> dict[str, Any]:
+    """Run one verification tool; returns ``{"result", "error"}`` and never raises ServiceError."""
     try:
-        if body.tool == "run_verification":
+        if tool == "run_verification":
             target = str(inp.get("target", "")).strip()
             if not target:
                 return {"result": None, "error": "run_verification requires 'target'"}
@@ -94,7 +97,7 @@ async def call_tool(
             )
             return {"result": result, "error": None}
 
-        if body.tool == "code_review":
+        if tool == "code_review":
             base = inp.get("base")
             head = inp.get("head")
             diff = inp.get("diff")
@@ -124,7 +127,7 @@ async def call_tool(
                 "error": None,
             }
 
-        if body.tool == "get_report":
+        if tool == "get_report":
             vid = str(inp.get("verification_id", "")).strip()
             if not vid:
                 return {"result": None, "error": "get_report requires 'verification_id'"}
@@ -133,7 +136,7 @@ async def call_tool(
                 return {"result": None, "error": f"no report for {vid}"}
             return {"result": report, "error": None}
 
-        if body.tool == "get_status":
+        if tool == "get_status":
             vid = str(inp.get("verification_id", "")).strip()
             if not vid:
                 return {"result": None, "error": "get_status requires 'verification_id'"}
@@ -153,7 +156,7 @@ async def call_tool(
                 "error": None,
             }
 
-        if body.tool == "list_runs":
+        if tool == "list_runs":
             runs = service.list_runs(
                 store_db=store_db,
                 task_id=inp.get("task_id"),
@@ -161,19 +164,19 @@ async def call_tool(
             )
             return {"result": {"runs": runs}, "error": None}
 
-        if body.tool == "list_baselines":
+        if tool == "list_baselines":
             baselines = service.list_baselines(store_db=store_db)
             return {"result": {"baselines": baselines}, "error": None}
 
-        if body.tool in ("approve_baseline", "reject_baseline", "set_baseline"):
+        if tool in ("approve_baseline", "reject_baseline", "set_baseline"):
             vid = str(inp.get("verification_id", "")).strip()
             if not vid:
-                return {"result": None, "error": f"{body.tool} requires 'verification_id'"}
-            fn = getattr(service, body.tool)
+                return {"result": None, "error": f"{tool} requires 'verification_id'"}
+            fn = getattr(service, tool)
             result = fn(vid, store_db=store_db)
             return {"result": result, "error": None}
 
     except service.ServiceError as exc:
         return {"result": None, "error": str(exc)}
 
-    return {"result": None, "error": f"Unknown tool: {body.tool}"}
+    return {"result": None, "error": f"Unknown tool: {tool}"}

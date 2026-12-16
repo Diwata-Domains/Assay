@@ -1,0 +1,158 @@
+# SPDX-FileCopyrightText: 2024-2026 Shaznay Sison
+# SPDX-License-Identifier: AGPL-3.0-only
+
+"""Assay MCP server over streamable HTTP at ``/mcp/v1``.
+
+Stateless with JSON responses, so a caller can send a single ``tools/call`` POST with no
+``initialize`` handshake. Every request must carry a valid ``X-Assay-Key``; the verified
+``KeyMatch`` rides the ASGI scope state into the handlers. Ticket tools need a client key
+(enforced by ``call_ticket_tool``); verification tools accept any valid key, like ``/mcp/call``.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any, Optional
+
+import anyio
+from mcp import types
+from mcp.server.context import ServerRequestContext
+from mcp.server.lowlevel import Server
+from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.types import Receive, Scope, Send
+
+from assay.api.mcp import dispatch_verification_tool
+from assay.contracts.manifest import TOOLS
+from assay.keys.store import KeyMatch, verify_key_project
+from assay.tickets.tools import TICKET_TOOLS, TicketToolError, call_ticket_tool
+
+_VERIFICATION_NAMES = frozenset(t["name"] for t in TOOLS)
+_TICKET_NAMES = frozenset(t["name"] for t in TICKET_TOOLS)
+
+
+def _public_url() -> str:
+    return os.environ.get("ASSAY_PUBLIC_URL", "https://assay.diwata.domains").rstrip("/")
+
+
+async def _list_tools(
+    ctx: ServerRequestContext[Any], params: types.PaginatedRequestParams | None
+) -> types.ListToolsResult:
+    return types.ListToolsResult(
+        tools=[
+            types.Tool(name=t["name"], description=t["description"], input_schema=t["input_schema"])
+            for t in [*TOOLS, *TICKET_TOOLS]
+        ]
+    )
+
+
+def _ok(payload: Any) -> types.CallToolResult:
+    safe = json.loads(json.dumps(payload, default=str))
+    structured = safe if isinstance(safe, dict) else {"result": safe}
+    return types.CallToolResult(
+        content=[types.TextContent(text=json.dumps(structured))],
+        structured_content=structured,
+    )
+
+
+def _error(message: str) -> types.CallToolResult:
+    return types.CallToolResult(content=[types.TextContent(text=message)], is_error=True)
+
+
+def _app_state(ctx: ServerRequestContext[Any]) -> tuple[KeyMatch, Any]:
+    request = ctx.request
+    caller = getattr(request.state, "assay_caller", None) if isinstance(request, Request) else None
+    if not isinstance(request, Request) or not isinstance(caller, KeyMatch):
+        raise RuntimeError("no verified caller on the request")
+    return caller, request.app.state
+
+
+async def _call_tool(ctx: ServerRequestContext[Any], params: types.CallToolRequestParams) -> types.CallToolResult:
+    caller, state = _app_state(ctx)
+    name = params.name
+    args = params.arguments or {}
+    store_db = str(getattr(state, "store_db", "~/.assay/store.db"))
+
+    if name in _TICKET_NAMES:
+        db_path = Path(store_db).expanduser()
+        try:
+            out = await anyio.to_thread.run_sync(
+                lambda: call_ticket_tool(name, caller, args, db_path=db_path, public_url=_public_url())
+            )
+        except TicketToolError as exc:
+            return _error(str(exc))
+        return _ok(out)
+
+    if name in _VERIFICATION_NAMES:
+        output_dir = str(getattr(state, "output_dir", "./assay-output"))
+        res = await anyio.to_thread.run_sync(
+            lambda: dispatch_verification_tool(name, args, store_db=store_db, output_dir=output_dir)
+        )
+        if res["error"] is not None:
+            return _error(str(res["error"]))
+        return _ok(res["result"])
+
+    return _error(f"unknown tool {name!r}")
+
+
+server: Server[Any] = Server("assay", on_list_tools=_list_tools, on_call_tool=_call_tool)
+
+
+def _new_session_manager() -> StreamableHTTPSessionManager:
+    return StreamableHTTPSessionManager(app=server, stateless=True, json_response=True)
+
+
+session_manager = _new_session_manager()
+_manager_used = False
+
+
+@contextlib.asynccontextmanager
+async def lifespan() -> AsyncIterator[None]:
+    """Run a session manager for one app lifespan.
+
+    A manager's ``run()`` can only be entered once, so each lifespan after the first gets a
+    fresh one; ``asgi_app`` looks the module attribute up per request.
+    """
+    global session_manager, _manager_used
+    if _manager_used:
+        session_manager = _new_session_manager()
+    _manager_used = True
+    async with session_manager.run():
+        yield
+
+
+def _header(scope: Scope, name: bytes) -> Optional[str]:  # noqa: UP007
+    for key, value in scope.get("headers", []):
+        if key == name:
+            return bytes(value).decode("latin-1")
+    return None
+
+
+class _AssayKeyGate:
+    """ASGI entry: 401 unless ``X-Assay-Key`` verifies, then hand off to the session manager."""
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        if scope["type"] != "http":
+            return
+        raw = _header(scope, b"x-assay-key")
+        if not raw:
+            await JSONResponse({"detail": "missing X-Assay-Key header"}, status_code=401)(scope, receive, send)
+            return
+        key_store = str(getattr(scope["app"].state, "key_store", "~/.assay/keys.json"))
+        match = await anyio.to_thread.run_sync(verify_key_project, key_store, raw)
+        if match is None:
+            await JSONResponse({"detail": "invalid or revoked API key"}, status_code=401)(scope, receive, send)
+            return
+        scope["state"] = {**scope.get("state", {}), "assay_caller": match}
+        await session_manager.handle_request(scope, receive, send)
+
+
+asgi_app = _AssayKeyGate()
