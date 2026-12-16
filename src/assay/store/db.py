@@ -1231,6 +1231,12 @@ def insert_project(
     try:
         with _connect(path) as conn:
             conn.execute(_CREATE_PROJECTS)
+            clash = conn.execute(
+                "SELECT id FROM projects WHERE name = ? COLLATE NOCASE AND id != ?",
+                (name, pid),
+            ).fetchone()
+            if clash is not None:
+                raise StoreError(f"project name '{name}' already exists")
             conn.execute(
                 "INSERT OR IGNORE INTO projects (id, name, created_at, updated_at) "
                 "VALUES (?, ?, ?, ?)",
@@ -1258,6 +1264,46 @@ def get_project(
     except sqlite3.Error as exc:
         raise StoreError(f"get_project failed: {exc}") from exc
     return cast(dict[str, object], dict(row)) if row is not None else None
+
+
+def get_project_by_name(
+    name: str,
+    db_path: Optional[Path] = None,  # noqa: UP007
+) -> Optional[dict[str, object]]:  # noqa: UP007
+    """Return a project by name (case-insensitive), or None."""
+    path = db_path or _DEFAULT_DB
+    if not path.exists():
+        return None
+    try:
+        with _connect(path) as conn:
+            row = conn.execute(
+                "SELECT id, name, created_at, updated_at FROM projects "
+                "WHERE name = ? COLLATE NOCASE ORDER BY rowid LIMIT 1",
+                (name,),
+            ).fetchone()
+    except sqlite3.Error as exc:
+        raise StoreError(f"get_project_by_name failed: {exc}") from exc
+    return cast(dict[str, object], dict(row)) if row is not None else None
+
+
+def resolve_project(
+    ref: str,
+    db_path: Optional[Path] = None,  # noqa: UP007
+) -> Optional[dict[str, object]]:  # noqa: UP007
+    """Resolve a project reference: try it as an id first, then as a name."""
+    return get_project(ref, db_path) or get_project_by_name(ref, db_path)
+
+
+def seed_projects(
+    names: list[str],
+    db_path: Optional[Path] = None,  # noqa: UP007
+) -> dict[str, str]:
+    """Ensure each named project exists; return name -> id, reusing rows by name."""
+    result: dict[str, str] = {}
+    for name in names:
+        existing = get_project_by_name(name, db_path)
+        result[name] = str(existing["id"]) if existing else insert_project(name, db_path=db_path)
+    return result
 
 
 def list_projects(

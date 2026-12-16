@@ -33,6 +33,7 @@ key_app = typer.Typer(help="Manage API keys for the ingest endpoint.")
 store_app = typer.Typer(help="Manage the SQLite packet store.")
 admin_app = typer.Typer(help="Admin credential management.")
 baseline_app = typer.Typer(help="Manage visual-regression baselines (headless; no dashboard).")
+project_app = typer.Typer(help="Manage named projects.")
 ticket_app = typer.Typer(help="Manage durable tickets (ASSAY-<n>) — the CP-006 work items.")
 
 app.add_typer(schedule_app, name="schedule")
@@ -41,6 +42,7 @@ app.add_typer(store_app, name="store")
 app.add_typer(admin_app, name="admin")
 app.add_typer(baseline_app, name="baseline")
 app.add_typer(ticket_app, name="ticket")
+app.add_typer(project_app, name="project")
 
 _NOT_IMPLEMENTED = "not implemented"
 
@@ -874,14 +876,43 @@ def schedule_status() -> None:
 def key_create(
     ctx: typer.Context,
     name: Optional[str] = typer.Option(None, "--name", help="Label for the key."),  # noqa: UP007
+    kind: Optional[str] = typer.Option(  # noqa: UP007
+        None, "--kind", help="Key kind: client, app, or service (default: inferred)."
+    ),
+    project: Optional[str] = typer.Option(  # noqa: UP007
+        None, "--project", help="Bind the key to a project (id or name)."
+    ),
+    daily_ticket_limit: int = typer.Option(
+        50, "--daily-ticket-limit", help="Max tickets per day for this key."
+    ),
     format: str = typer.Option("text", "--format", help="Output format: text or json."),
 ) -> None:
     """Generate a new API key."""
     import json as _json
+    from pathlib import Path as _P
+
+    from assay.store.db import StoreError, resolve_project
 
     config: AssayConfig = ctx.obj
+    project_id: Optional[str] = None  # noqa: UP007
+    if project:
+        try:
+            found = resolve_project(project, _P(config.store.db).expanduser())
+        except StoreError as exc:
+            typer.echo(f"error: {exc}", err=True)
+            raise typer.Exit(1) from exc
+        if found is None:
+            typer.echo(f"error: project '{project}' not found", err=True)
+            raise typer.Exit(1)
+        project_id = str(found["id"])
     try:
-        raw = create_key(config.keys.store, label=name)
+        raw = create_key(
+            config.keys.store,
+            label=name,
+            project_id=project_id,
+            kind=kind,
+            daily_ticket_limit=daily_ticket_limit,
+        )
     except KeyStoreError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(1) from exc
@@ -896,6 +927,29 @@ def key_create(
     typer.echo( "  import { AssaySDK } from '@diwata-labs/assay-sdk'")
     typer.echo(f"  const assay = AssaySDK.fromEnv()  // set ASSAY_API_KEY={raw} ASSAY_ENDPOINT=<url>")
     typer.echo( "  await assay.capture({ comment: 'first capture' })")
+
+
+@project_app.command("seed")
+def project_seed(
+    ctx: typer.Context,
+    names: list[str] = typer.Argument(..., help="Project names to ensure exist."),
+) -> None:
+    """Create named projects (idempotent): prints `name id created|existing`."""
+    from pathlib import Path as _P
+
+    from assay.store.db import StoreError, get_project_by_name, init_db, seed_projects
+
+    config: AssayConfig = ctx.obj
+    db_path = _P(config.store.db).expanduser()
+    try:
+        init_db(db_path)
+        existing = {n for n in names if get_project_by_name(n, db_path) is not None}
+        ids = seed_projects(names, db_path=db_path)
+    except StoreError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    for n in names:
+        typer.echo(f"{n} {ids[n]} {'existing' if n in existing else 'created'}")
 
 
 @key_app.command("list")
