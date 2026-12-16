@@ -267,6 +267,7 @@ async def api_get_ticket(request: Request, ticket_id: str) -> dict[str, object]:
 
 
 _TICKET_ACTIONS: dict[str, object] = {
+    "accept": State.TODO,
     "propose-close": State.IN_REVIEW,
     "confirm-close": State.DONE,
     "cancel": State.CANCELED,
@@ -282,7 +283,7 @@ class TicketActionRequest(BaseModel):
     def known_action(cls, v: str) -> str:
         if v not in _TICKET_ACTIONS:
             raise ValueError(
-                "action must be one of: propose-close, confirm-close, reopen, cancel"
+                "action must be one of: accept, propose-close, confirm-close, reopen, cancel"
             )
         return v
 
