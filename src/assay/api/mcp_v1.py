@@ -134,7 +134,7 @@ def _header(scope: Scope, name: bytes) -> Optional[str]:  # noqa: UP007
 
 
 class _AssayKeyGate:
-    """ASGI entry: 401 unless ``X-Assay-Key`` verifies, then hand off to the session manager."""
+    """ASGI entry: 401 unless ``X-Assay-Key`` verifies, 405 unless POST, then the session manager."""
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "websocket":
@@ -150,6 +150,11 @@ class _AssayKeyGate:
         match = await anyio.to_thread.run_sync(verify_key_project, key_store, raw)
         if match is None:
             await JSONResponse({"detail": "invalid or revoked API key"}, status_code=401)(scope, receive, send)
+            return
+        if scope["method"] != "POST":
+            await JSONResponse({"detail": "method not allowed"}, status_code=405, headers={"Allow": "POST"})(
+                scope, receive, send
+            )
             return
         scope["state"] = {**scope.get("state", {}), "assay_caller": match}
         await session_manager.handle_request(scope, receive, send)

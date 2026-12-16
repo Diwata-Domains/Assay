@@ -124,3 +124,20 @@ def test_second_lifespan_still_serves(env: dict[str, str]) -> None:
     for _ in range(2):
         with TestClient(app) as c:
             assert _rpc(c, "tools/list", {}, env["client"]).status_code == 200
+
+
+def test_mcp_v1_get_with_valid_key_is_405(env: dict[str, str], client: TestClient) -> None:
+    resp = client.get("/mcp/v1", headers={"X-Assay-Key": env["client"], "Accept": "text/event-stream"})
+    assert resp.status_code == 405
+    assert resp.headers["allow"] == "POST"
+    assert resp.json() == {"detail": "method not allowed"}
+
+
+def test_mcp_v1_delete_with_valid_key_is_405(env: dict[str, str], client: TestClient) -> None:
+    resp = client.delete("/mcp/v1", headers={"X-Assay-Key": env["client"]})
+    assert resp.status_code == 405
+    assert resp.headers["allow"] == "POST"
+
+
+def test_mcp_v1_get_without_key_is_401(env: dict[str, str], client: TestClient) -> None:
+    assert client.get("/mcp/v1").status_code == 401
