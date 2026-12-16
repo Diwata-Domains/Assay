@@ -9,6 +9,7 @@ arguments. No tool can move a ticket to done, canceled or back via reopen.
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -23,6 +24,7 @@ from assay.store.db import StoreError
 MAX_TITLE_CHARS = 200
 MAX_DESCRIPTION_BYTES = 20480
 MAX_COMMENT_BYTES = 10240
+MAX_SOURCE_BYTES = 4096
 MAX_LIST_LIMIT = 100
 DEFAULT_LIST_LIMIT = 20
 MAX_DUPLICATES = 5
@@ -31,6 +33,7 @@ DUPLICATE_THRESHOLD = 0.5
 _SEVERITIES = ["info", "warning", "error", "critical"]
 _PRIORITIES = [p.value for p in Priority]
 _TASK_ID = re.compile(r"^TASK-\d{4,}$")
+_SOURCE_KEYS = ("repo", "path", "line", "url", "session", "commit")
 _CLOSED = {State.DONE.value, State.CANCELED.value}
 
 
@@ -63,8 +66,17 @@ TICKET_TOOLS: list[dict[str, Any]] = [
                 "priority": {"type": "string", "enum": _PRIORITIES},
                 "labels": {"type": "array", "items": _STR},
                 "project": {"type": "string", "description": "Project name or id."},
+                "parent_id": {"type": "string", "description": "Parent ticket id."},
+                "source": {
+                    "type": "object",
+                    "description": "Where this came from; keys repo, path, line, url, session, commit.",
+                    "properties": {
+                        **{k: _STR for k in _SOURCE_KEYS if k != "line"},
+                        "line": {"type": "integer"},
+                    },
+                },
             },
-            ["title", "severity"],
+            ["title"],
         ),
     },
     {
@@ -144,6 +156,28 @@ def _req(args: dict[str, Any], key: str) -> str:
     return cast(str, _str_arg(args, key, required=True))
 
 
+def _source_arg(args: dict[str, Any]) -> dict[str, object]:
+    value = args.get("source")
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise TicketToolError("source must be an object")
+    kept: dict[str, object] = {}
+    for key in _SOURCE_KEYS:
+        if key not in value:
+            continue
+        item = value[key]
+        if key == "line":
+            if isinstance(item, bool) or not isinstance(item, int):
+                raise TicketToolError("source.line must be an integer")
+        elif not isinstance(item, str):
+            raise TicketToolError(f"source.{key} must be a string")
+        kept[key] = item
+    if len(json.dumps(kept).encode("utf-8")) > MAX_SOURCE_BYTES:
+        raise TicketToolError(f"source exceeds the {MAX_SOURCE_BYTES}-byte limit")
+    return kept
+
+
 def _labels_arg(args: dict[str, Any]) -> Optional[list[str]]:  # noqa: UP007
     value = args.get("labels")
     if value is None:
@@ -209,13 +243,17 @@ def _file_ticket(caller: KeyMatch, args: dict[str, Any], db_path: Path, public_u
     description = _str_arg(args, "description") or ""
     if len(description.encode("utf-8")) > MAX_DESCRIPTION_BYTES:
         raise TicketToolError(f"description exceeds the {MAX_DESCRIPTION_BYTES}-byte limit")
-    severity = _req(args, "severity")
+    severity = _str_arg(args, "severity") or "info"
     if severity not in _SEVERITIES:
         raise TicketToolError(f"severity must be one of: {', '.join(_SEVERITIES)}")
     priority = _str_arg(args, "priority") or "none"
     if priority not in _PRIORITIES:
         raise TicketToolError(f"priority must be one of: {', '.join(_PRIORITIES)}")
     labels = _labels_arg(args)
+    source = _source_arg(args)
+    parent_id = _str_arg(args, "parent_id") or None
+    if parent_id is not None and db.get_ticket(parent_id, db_path) is None:
+        raise TicketToolError(f"parent ticket {parent_id} not found")
     project_ref = _str_arg(args, "project")
     project_id = _resolve_project_id(project_ref, db_path) if project_ref else caller.project_id
 
@@ -232,7 +270,8 @@ def _file_ticket(caller: KeyMatch, args: dict[str, Any], db_path: Path, public_u
         project_id=project_id,
         description=description,
         reporter=caller.label,
-        source={"via": "mcp", "key_id": caller.key_id},
+        source=source,
+        parent_id=parent_id,
         labels=labels,
         db_path=db_path,
     )

@@ -227,3 +227,42 @@ def test_no_tool_named_close_cancel_or_reopen() -> None:
     for tool in TICKET_TOOLS:
         assert not any(w in tool["name"] for w in ("close", "cancel", "reopen"))
         assert "additionalProperties" not in tool["input_schema"]
+
+
+def test_file_ticket_keeps_agent_source_known_keys(store: Path, pid: str) -> None:
+    out = _file(store, pid, source={"repo": "r", "line": 7, "url": "u", "evil": "x", "key_id": "k"})
+    t = db.get_ticket(out["id"], store)
+    assert t is not None
+    assert t["source"] == {"repo": "r", "line": 7, "url": "u"}
+    assert "key_id" not in t["source"]
+    none = db.get_ticket(_file(store, pid, title="Other thing entirely")["id"], store)
+    assert none is not None and none["source"] == {}
+
+
+def test_file_ticket_source_must_be_object(store: Path, pid: str) -> None:
+    with pytest.raises(TicketToolError, match="source"):
+        _file(store, pid, source="repo")
+    with pytest.raises(TicketToolError, match="source"):
+        _file(store, pid, source={"repo": 5})
+    with pytest.raises(TicketToolError, match="source"):
+        _file(store, pid, source={"line": "7"})
+
+
+def test_file_ticket_source_size_limit(store: Path, pid: str) -> None:
+    with pytest.raises(TicketToolError, match="4096"):
+        _file(store, pid, source={"path": "x" * 4097})
+
+
+def test_file_ticket_severity_defaults_to_info(store: Path, pid: str) -> None:
+    out = _call("file_ticket", _caller(pid), {"title": "No severity given"}, store)
+    t = db.get_ticket(out["id"], store)
+    assert t is not None and t["severity"] == "info"
+
+
+def test_file_ticket_parent_id_links_and_unknown_parent_refused(store: Path, pid: str) -> None:
+    parent = _file(store, pid)["id"]
+    child = _file(store, pid, title="Child problem here", parent_id=parent)
+    t = db.get_ticket(child["id"], store)
+    assert t is not None and t["parent_id"] == parent
+    with pytest.raises(TicketToolError, match="parent ticket ASSAY-9999 not found"):
+        _file(store, pid, parent_id="ASSAY-9999")
