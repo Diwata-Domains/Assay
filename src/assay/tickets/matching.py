@@ -11,6 +11,7 @@ decides whether a candidate is really the same issue.
 from __future__ import annotations
 
 import re
+import unicodedata
 from pathlib import Path
 from typing import Any, Optional
 
@@ -33,10 +34,15 @@ STOPWORDS = frozenset(
 
 
 def query_tokens(*texts: str) -> list[str]:
-    """Lower-cased words of at least 3 characters, minus stopwords, de-duplicated, at most 32."""
+    """Case-folded words of at least 3 characters, minus stopwords, de-duplicated, at most 32.
+
+    Diacritics are stripped, as the index's ``unicode61`` tokenizer does, so "café" meets
+    "cafe". Earlier texts win the 32-token budget, so callers pass the most telling first.
+    """
     seen: list[str] = []
     for text in texts:
-        for word in re.split(r"[^0-9a-z]+", text.lower()):
+        folded = "".join(ch for ch in unicodedata.normalize("NFKD", text.casefold()) if not unicodedata.combining(ch))
+        for word in re.findall(r"[^\W_]+", folded):
             if len(word) >= MIN_TOKEN_CHARS and word not in STOPWORDS and word not in seen:
                 seen.append(word)
                 if len(seen) == MAX_TOKENS:

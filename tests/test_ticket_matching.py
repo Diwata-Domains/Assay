@@ -119,3 +119,10 @@ def test_weak_matches_dropped(store: Path) -> None:
     ids = [c["id"] for c in _find(store, "payment webhook retries forever")]
     assert ids[0] == strong
     assert weak not in ids
+
+
+def test_non_ascii_report_matches(store: Path) -> None:
+    tid = db.insert_ticket("Café menu shows wrong prices", "error", db_path=store)
+    assert [c["id"] for c in _find(store, "the café menu")] == [tid]
+    assert [c["id"] for c in _find(store, "cafe MENU")] == [tid]
+    assert query_tokens("Naïve Über-Résumé") == ["naive", "uber", "resume"]

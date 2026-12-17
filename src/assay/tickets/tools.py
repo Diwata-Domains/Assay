@@ -407,7 +407,7 @@ def _report_issue(caller: KeyMatch, args: dict[str, Any], db_path: Path, public_
         return out
 
     candidates = find_candidates(
-        [title, report, *search_terms],
+        [title, *search_terms, report],
         boost_project_id=_app_project_id(context, db_path),
         db_path=db_path,
         public_url=public_url,

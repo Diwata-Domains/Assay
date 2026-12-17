@@ -213,3 +213,10 @@ def test_non_client_refused(store: Path) -> None:
     svc = KeyMatch("k2", None, label="svc", kind="service")
     with pytest.raises(TicketToolError):
         _report(store, svc, report="r")
+
+
+def test_search_terms_survive_long_report(store: Path) -> None:
+    tid = db.insert_ticket("Authentication fails with 500", "error", db_path=store)
+    report = " ".join(f"word{i}" for i in range(40))
+    out = _report(store, report=report, search_terms=["authentication"])
+    assert [c["id"] for c in out["candidates"]] == [tid]
