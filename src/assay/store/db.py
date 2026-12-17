@@ -95,6 +95,58 @@ CREATE TABLE IF NOT EXISTS ticket_comments (
 )
 """
 
+# Full-text index over ticket titles, descriptions and comments (CP-009). One row per
+# title, description and comment; SQL triggers keep it in the same transaction as the write.
+_CREATE_TICKET_SEARCH = (
+    "CREATE VIRTUAL TABLE ticket_search USING fts5("
+    "ticket_id UNINDEXED, kind UNINDEXED, body, tokenize='porter unicode61')"
+)
+
+_TICKET_SEARCH_TRIGGERS = (
+    """
+    CREATE TRIGGER IF NOT EXISTS ticket_search_ai AFTER INSERT ON tickets BEGIN
+        INSERT INTO ticket_search (ticket_id, kind, body) VALUES (new.id, 'title', new.title);
+        INSERT INTO ticket_search (ticket_id, kind, body)
+            SELECT new.id, 'description', new.description WHERE COALESCE(new.description, '') != '';
+    END
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS ticket_search_au AFTER UPDATE OF title, description ON tickets BEGIN
+        DELETE FROM ticket_search WHERE ticket_id = old.id AND kind IN ('title', 'description');
+        INSERT INTO ticket_search (ticket_id, kind, body) VALUES (new.id, 'title', new.title);
+        INSERT INTO ticket_search (ticket_id, kind, body)
+            SELECT new.id, 'description', new.description WHERE COALESCE(new.description, '') != '';
+    END
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS ticket_comment_search_ai AFTER INSERT ON ticket_comments BEGIN
+        INSERT INTO ticket_search (ticket_id, kind, body) VALUES (new.ticket_id, 'comment', new.body);
+    END
+    """,
+)
+
+_BACKFILL_TICKET_SEARCH = (
+    "INSERT INTO ticket_search (ticket_id, kind, body) SELECT id, 'title', title FROM tickets",
+    "INSERT INTO ticket_search (ticket_id, kind, body) "
+    "SELECT id, 'description', description FROM tickets WHERE COALESCE(description, '') != ''",
+    "INSERT INTO ticket_search (ticket_id, kind, body) SELECT ticket_id, 'comment', body FROM ticket_comments",
+)
+
+
+def _ensure_ticket_search(conn: sqlite3.Connection) -> None:
+    """Create the full-text index and its triggers; fill it from existing rows when new."""
+    exists = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'ticket_search'").fetchone()
+    if exists is None:
+        try:
+            conn.execute(_CREATE_TICKET_SEARCH)
+        except sqlite3.OperationalError as exc:
+            raise StoreError(f"SQLite FTS5 is required for ticket search: {exc}") from exc
+        for statement in _BACKFILL_TICKET_SEARCH:
+            conn.execute(statement)
+    for trigger in _TICKET_SEARCH_TRIGGERS:
+        conn.execute(trigger)
+
+
 UNASSIGNED_PROJECT_ID = "unassigned"
 
 _CREATE_PROJECTS = """
@@ -186,12 +238,14 @@ def init_db(db_path: Optional[Path] = None) -> Path:  # noqa: UP007
             "reporter TEXT",
             "source TEXT",
             "labels TEXT",
+            "sightings INTEGER NOT NULL DEFAULT 1",
         ):
             try:
                 conn.execute(f"ALTER TABLE tickets ADD COLUMN {column}")
             except sqlite3.OperationalError:
                 pass
         conn.execute("UPDATE tickets SET reporter = 'legacy' WHERE reporter IS NULL")
+        _ensure_ticket_search(conn)
     return path
 
 
@@ -672,7 +726,7 @@ def insert_ticket(
 
 _TICKET_COLUMNS = (
     "id, title, severity, priority, state, grain_task_id, parent_id, created_at, "
-    "updated_at, project_id, description, reporter, source, labels"
+    "updated_at, project_id, description, reporter, source, labels, sightings"
 )
 
 
@@ -840,6 +894,72 @@ def insert_ticket_comment(
     except sqlite3.Error as exc:
         raise StoreError(f"insert_ticket_comment failed: {exc}") from exc
     return int(comment_id or 0)
+
+
+def append_sighting(
+    ticket_id: str,
+    author: str,
+    body: str,
+    *,
+    db_path: Optional[Path] = None,  # noqa: UP007
+) -> tuple[int, int]:
+    """Add a report to an open ticket: one comment plus one sighting, in one transaction.
+
+    Returns ``(comment_id, sightings)``. Raises StoreError for an unknown, done or
+    canceled ticket. The ticket's state never changes.
+    """
+    path = db_path or _DEFAULT_DB
+    try:
+        with _connect(path) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT state FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
+            if row is None:
+                raise StoreError(f"ticket {ticket_id} not found")
+            if str(row["state"]) in (State.DONE.value, State.CANCELED.value):
+                raise StoreError(f"ticket {ticket_id} is {row['state']}")
+            now = _utcnow()
+            cur = conn.execute(
+                "INSERT INTO ticket_comments (ticket_id, author, body, created_at) VALUES (?, ?, ?, ?)",
+                (ticket_id, author, body, now),
+            )
+            conn.execute(
+                "UPDATE tickets SET sightings = sightings + 1, updated_at = ? WHERE id = ?",
+                (now, ticket_id),
+            )
+            sightings = conn.execute("SELECT sightings FROM tickets WHERE id = ?", (ticket_id,)).fetchone()[0]
+    except sqlite3.Error as exc:
+        raise StoreError(f"append_sighting failed: {exc}") from exc
+    return int(cur.lastrowid or 0), int(sightings)
+
+
+def search_ticket_text(
+    match: str,
+    *,
+    limit: int = 200,
+    db_path: Optional[Path] = None,  # noqa: UP007
+) -> list[dict[str, object]]:
+    """Full-text hits on open tickets, best first: one dict per matching row.
+
+    ``match`` is an FTS5 query (callers quote their terms). ``rank`` is bm25, lower is
+    better, with title rows weighted x2. ``kind`` is title, description or comment.
+    """
+    path = db_path or _DEFAULT_DB
+    if not path.exists():
+        return []
+    try:
+        with _connect(path) as conn:
+            rows = conn.execute(
+                "SELECT s.ticket_id AS ticket_id, s.kind AS kind, "
+                "bm25(ticket_search) * (CASE WHEN s.kind = 'title' THEN 2.0 ELSE 1.0 END) AS rank, "
+                "snippet(ticket_search, 2, '[', ']', '…', 16) AS snippet "
+                "FROM ticket_search s JOIN tickets t ON t.id = s.ticket_id "
+                "WHERE ticket_search MATCH ? AND t.state NOT IN (?, ?) "
+                "ORDER BY rank LIMIT ?",
+                (match, State.DONE.value, State.CANCELED.value, limit),
+            ).fetchall()
+    except sqlite3.Error as exc:
+        raise StoreError(f"search_ticket_text failed: {exc}") from exc
+    return [dict(r) for r in rows]
 
 
 def list_ticket_comments(
