@@ -20,6 +20,7 @@ from grain_contracts.verification import Priority, State
 from assay.keys.store import KeyMatch
 from assay.store import db
 from assay.store.db import StoreError
+from assay.tickets.matching import find_candidates
 
 MAX_TITLE_CHARS = 200
 MAX_DESCRIPTION_BYTES = 20480
@@ -28,12 +29,15 @@ MAX_SOURCE_BYTES = 4096
 MAX_LIST_LIMIT = 100
 DEFAULT_LIST_LIMIT = 20
 MAX_DUPLICATES = 5
-DUPLICATE_THRESHOLD = 0.5
+MAX_REPORT_BYTES = MAX_DESCRIPTION_BYTES
+MAX_SEARCH_TERMS = 10
+MAX_SEARCH_TERM_CHARS = 100
 
 _SEVERITIES = ["info", "warning", "error", "critical"]
 _PRIORITIES = [p.value for p in Priority]
 _TASK_ID = re.compile(r"^TASK-\d{4,}$")
-_SOURCE_KEYS = ("repo", "path", "line", "url", "session", "commit")
+_SOURCE_KEYS = ("repo", "path", "line", "url", "session", "commit", "app", "page")
+_CONTEXT_KEYS = ("app", "url", "page", "session", "commit")
 _CLOSED = {State.DONE.value, State.CANCELED.value}
 
 
@@ -51,7 +55,8 @@ TICKET_TOOLS: list[dict[str, Any]] = [
     {
         "name": "file_ticket",
         "description": (
-            "File a new ticket; it lands in triage. Call list_tickets first and comment_ticket "
+            "File a new ticket; it lands in triage. When a person reports a problem, use "
+            "report_issue instead. Call list_tickets first and comment_ticket "
             "on an existing ticket instead of filing a duplicate. Possible duplicates are "
             "returned but never block filing."
         ),
@@ -77,6 +82,50 @@ TICKET_TOOLS: list[dict[str, Any]] = [
                 },
             },
             ["title"],
+        ),
+    },
+    {
+        "name": "report_issue",
+        "description": (
+            "Use this whenever a person reports a problem. Call it first with only the report "
+            "(plus title, search_terms and context): that call never writes and returns open "
+            "tickets in all projects that may be the same issue. If one looks like the same "
+            "problem, show it to the person (id, title, project) and ask whether to add this "
+            "report to it. Call again with append_to=<id> only after they say yes; that adds a "
+            "comment and one sighting. If they say no or nothing matches, ask, then call again "
+            "with file_new=true and a title. Put rewordings and synonyms in search_terms."
+        ),
+        "input_schema": _obj(
+            {
+                "report": {
+                    "type": "string",
+                    "description": f"The report in the person's words. Up to {MAX_REPORT_BYTES} bytes.",
+                },
+                "title": {
+                    "type": "string",
+                    "description": f"One-line summary, up to {MAX_TITLE_CHARS} characters. Required with file_new.",
+                },
+                "search_terms": {
+                    "type": "array",
+                    "items": _STR,
+                    "description": (
+                        f"Up to {MAX_SEARCH_TERMS} rewordings or synonyms, each up to "
+                        f"{MAX_SEARCH_TERM_CHARS} characters."
+                    ),
+                },
+                "context": {
+                    "type": "object",
+                    "description": "Where the report came from; every key optional.",
+                    "properties": {k: _STR for k in _CONTEXT_KEYS},
+                },
+                "append_to": {"type": "string", "description": "Ticket id to add this report to, after a yes."},
+                "file_new": {"type": "boolean", "description": "File this report as a new ticket."},
+                "project": {"type": "string", "description": "Project name or id, for file_new."},
+                "severity": {"type": "string", "enum": _SEVERITIES},
+                "priority": {"type": "string", "enum": _PRIORITIES},
+                "labels": {"type": "array", "items": _STR},
+            },
+            ["report"],
         ),
     },
     {
@@ -206,30 +255,14 @@ def _resolve_project_id(ref: str, db_path: Path) -> str:
     return str(row["id"])
 
 
-def _tokens(title: str) -> set[str]:
-    return {t for t in re.split(r"[^a-z0-9]+", title.lower()) if len(t) > 2}
-
-
-def _possible_duplicates(
-    title: str,
-    project_id: Optional[str],
-    db_path: Path,  # noqa: UP007
-) -> list[dict[str, Any]]:
-    mine = _tokens(title)
-    if not mine:
-        return []
-    scored: list[tuple[float, dict[str, object]]] = []
-    for t in db.search_tickets(limit=1000, db_path=db_path):
-        if t["project_id"] != project_id or str(t["state"]) in _CLOSED:
-            continue
-        theirs = _tokens(str(t["title"]))
-        if not theirs:
-            continue
-        score = len(mine & theirs) / len(mine | theirs)
-        if score >= DUPLICATE_THRESHOLD:
-            scored.append((score, t))
-    scored.sort(key=lambda pair: -pair[0])
-    return [{"id": t["id"], "title": t["title"], "state": t["state"]} for _, t in scored[:MAX_DUPLICATES]]
+def _possible_duplicates(title: str, description: str, db_path: Path) -> list[dict[str, Any]]:
+    """Open tickets in any project that may describe the same problem (never blocks filing)."""
+    return [
+        {"id": c["id"], "title": c["title"], "state": c["state"], "project": c["project"]}
+        for c in find_candidates(
+            [title, description], boost_project_id=None, db_path=db_path, public_url="", limit=MAX_DUPLICATES
+        )
+    ]
 
 
 def _url(public_url: str, ticket_id: object) -> str:
@@ -265,7 +298,7 @@ def _file_ticket(caller: KeyMatch, args: dict[str, Any], db_path: Path, public_u
     if db.count_tickets_by_reporter_since(caller.label, since, db_path) >= caller.daily_ticket_limit:
         raise TicketToolError(f"rate limit: {caller.daily_ticket_limit} tickets per 24h for key {caller.label!r}")
 
-    duplicates = _possible_duplicates(title, project_id, db_path)
+    duplicates = _possible_duplicates(title, description, db_path)
     ticket_id = db.insert_ticket(
         title,
         severity,
@@ -285,6 +318,138 @@ def _file_ticket(caller: KeyMatch, args: dict[str, Any], db_path: Path, public_u
         "state": State.TRIAGE.value,
         "project": _project_name(project_id, db_path),
         "possible_duplicates": duplicates,
+    }
+
+
+def _search_terms_arg(args: dict[str, Any]) -> list[str]:
+    value = args.get("search_terms")
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
+        raise TicketToolError("search_terms must be a list of strings")
+    if len(value) > MAX_SEARCH_TERMS:
+        raise TicketToolError(f"search_terms allows at most {MAX_SEARCH_TERMS} items")
+    if any(len(x) > MAX_SEARCH_TERM_CHARS for x in value):
+        raise TicketToolError(f"each search term is at most {MAX_SEARCH_TERM_CHARS} characters")
+    return cast(list[str], value)
+
+
+def _context_arg(args: dict[str, Any]) -> dict[str, str]:
+    value = args.get("context")
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise TicketToolError("context must be an object")
+    kept: dict[str, str] = {}
+    for key in _CONTEXT_KEYS:
+        if key in value:
+            if not isinstance(value[key], str):
+                raise TicketToolError(f"context.{key} must be a string")
+            kept[key] = value[key]
+    return kept
+
+
+def _app_project_id(context: dict[str, str], db_path: Path) -> Optional[str]:  # noqa: UP007
+    app = context.get("app", "").strip().lower()
+    if not app:
+        return None
+    row = db.resolve_project(app, db_path)
+    return str(row["id"]) if row else None
+
+
+_SEARCH_NEXT = (
+    "Show the closest candidate to the person (id, title, project) and ask whether to add this "
+    "report to it. Call report_issue again with append_to=<id> only after they say yes, or with "
+    "file_new=true and a title if they say no."
+)
+_NO_MATCH_NEXT = (
+    "No open ticket matches. Tell the person, and after a quick confirmation call report_issue "
+    "again with file_new=true and a title."
+)
+
+
+def _report_issue(caller: KeyMatch, args: dict[str, Any], db_path: Path, public_url: str) -> dict[str, Any]:
+    report = _req(args, "report")
+    if len(report.encode("utf-8")) > MAX_REPORT_BYTES:
+        raise TicketToolError(f"report exceeds the {MAX_REPORT_BYTES}-byte limit")
+    title = _str_arg(args, "title") or ""
+    search_terms = _search_terms_arg(args)
+    context = _context_arg(args)
+    append_to = _str_arg(args, "append_to") or None
+    file_new = args.get("file_new", False)
+    if not isinstance(file_new, bool):
+        raise TicketToolError("file_new must be a boolean")
+    if append_to and file_new:
+        raise TicketToolError("use append_to or file_new, not both")
+
+    if append_to:
+        return _append_report(caller, append_to, report, context, db_path, public_url)
+
+    if file_new:
+        if not title.strip():
+            raise TicketToolError("title is required with file_new")
+        file_args = {k: args[k] for k in ("severity", "priority", "labels", "project") if k in args}
+        file_args.update({"title": title, "description": report, "source": context})
+        note: Optional[str] = None  # noqa: UP007
+        if "project" not in file_args and context.get("app"):
+            app_project = _app_project_id(context, db_path)
+            if app_project is not None:
+                file_args["project"] = app_project
+            else:
+                note = (
+                    f"context.app {context['app']!r} names no project, so the ticket is unassigned. "
+                    f"Valid projects: {_valid_projects_hint(db_path)}"
+                )
+        out = _file_ticket(caller, file_args, db_path, public_url)
+        out.update({"mode": "filed", "sightings": 1})
+        if note:
+            out["next"] = note
+        return out
+
+    candidates = find_candidates(
+        [title, report, *search_terms],
+        boost_project_id=_app_project_id(context, db_path),
+        db_path=db_path,
+        public_url=public_url,
+        limit=MAX_DUPLICATES,
+    )
+    return {"mode": "search", "candidates": candidates, "next": _SEARCH_NEXT if candidates else _NO_MATCH_NEXT}
+
+
+def _append_report(
+    caller: KeyMatch,
+    ticket_id: str,
+    report: str,
+    context: dict[str, str],
+    db_path: Path,
+    public_url: str,
+) -> dict[str, Any]:
+    ticket = _require_ticket(ticket_id, db_path)
+    if str(ticket["state"]) in _CLOSED:
+        raise TicketToolError(
+            f"ticket {ticket_id} is {ticket['state']} and takes no new reports; "
+            "call report_issue with file_new=true (a regression is a new ticket)"
+        )
+    parts = [f"Reported again (sighting {int(str(ticket['sightings'])) + 1}) by {caller.label}"]
+    if context.get("app"):
+        parts.append(f"app {context['app']}")
+    where = context.get("url") or context.get("page")
+    if where:
+        parts.append(where)
+    body = " · ".join(parts) + "\n\n" + report
+    if len(body.encode("utf-8")) > MAX_COMMENT_BYTES:
+        raise TicketToolError(
+            f"the report is too long for a comment ({MAX_COMMENT_BYTES} bytes with its header); "
+            "shorten the report or file_new"
+        )
+    comment_id, sightings = db.append_sighting(ticket_id, caller.label, body, db_path=db_path)
+    return {
+        "mode": "appended",
+        "ticket_id": ticket_id,
+        "comment_id": comment_id,
+        "sightings": sightings,
+        "project": _project_name(ticket["project_id"], db_path),
+        "url": _url(public_url, ticket_id),
     }
 
 
@@ -412,6 +577,8 @@ def call_ticket_tool(
     try:
         if name == "file_ticket":
             return _file_ticket(caller, args, db_path, public_url)
+        if name == "report_issue":
+            return _report_issue(caller, args, db_path, public_url)
         if name == "list_tickets":
             return _list_tickets(args, db_path)
         if name == "get_ticket":

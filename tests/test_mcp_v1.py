@@ -77,12 +77,22 @@ def test_mcp_v1_no_trailing_slash(env: dict[str, str], client: TestClient) -> No
     assert "result" in body
 
 
-def test_tools_list_has_16_tools(env: dict[str, str], client: TestClient) -> None:
+def test_tools_list_has_17_tools(env: dict[str, str], client: TestClient) -> None:
     resp = _rpc(client, "tools/list", {}, env["client"])
     names = {t["name"] for t in resp.json()["result"]["tools"]}
     expected = {t["name"] for t in TOOLS} | {t["name"] for t in TICKET_TOOLS}
-    assert len(expected) == 16
+    assert len(expected) == 17
     assert names == expected
+
+
+def test_report_issue_over_mcp_round_trip(env: dict[str, str], client: TestClient) -> None:
+    filed = _call(client, env["client"], "file_ticket", {"title": "Login button broken", "project": "Alpha"})
+    ticket_id = filed["structuredContent"]["id"]
+    found = _call(client, env["client"], "report_issue", {"report": "the login button is broken again"})
+    assert found["isError"] is False
+    assert [c["id"] for c in found["structuredContent"]["candidates"]] == [ticket_id]
+    added = _call(client, env["client"], "report_issue", {"report": "again", "append_to": ticket_id})
+    assert added["structuredContent"]["sightings"] == 2
 
 
 def test_file_ticket_over_mcp_round_trip(env: dict[str, str], client: TestClient) -> None:

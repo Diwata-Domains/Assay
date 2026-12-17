@@ -126,10 +126,17 @@ def test_possible_duplicates_returned_but_not_blocking(store: Path, pid: str) ->
     first = _file(store, pid)
     second = _file(store, pid, title="Login button is broken")
     assert [d["id"] for d in second["possible_duplicates"]] == [first["id"]]
-    assert set(second["possible_duplicates"][0]) == {"id", "title", "state"}
+    assert second["possible_duplicates"][0] == {
+        "id": first["id"],
+        "title": "Login button broken",
+        "state": "triage",
+        "project": "Alpha",
+    }
+    # Duplicate hints span projects (chat-driven issue reporting, CP-009).
     other = db.insert_project("Beta", db_path=store)
     third = _call("file_ticket", _caller(other), {"title": "Login button broken", "severity": "info"}, store)
-    assert third["possible_duplicates"] == []
+    assert [d["id"] for d in third["possible_duplicates"]] == [first["id"], second["id"]]
+    assert third["possible_duplicates"][0]["project"] == "Alpha"
 
 
 def test_list_tickets_filters_and_default_limit_20(store: Path, pid: str) -> None:
@@ -233,9 +240,9 @@ def test_list_projects(store: Path, pid: str) -> None:
 
 
 def test_no_tool_named_close_cancel_or_reopen() -> None:
-    assert len(TICKET_TOOLS) == 7
+    assert len(TICKET_TOOLS) == 8
     for tool in TICKET_TOOLS:
-        assert not any(w in tool["name"] for w in ("close", "cancel", "reopen"))
+        assert not any(w in tool["name"] for w in ("close", "cancel", "reopen", "approve", "merge"))
         assert "additionalProperties" not in tool["input_schema"]
 
 
