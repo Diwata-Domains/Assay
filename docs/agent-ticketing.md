@@ -57,8 +57,8 @@ cd products/assay
 uv run assay key create --name claude-code --kind client
 ```
 
-Optional: `--project <id-or-name>` binds a key to one project (a bound key always files into
-its own project, whatever `project` an agent passes), and `--daily-ticket-limit N`
+Client keys are not project-bound (`--project` is refused for `--kind client`); agents name the
+project on each `file_ticket` call. Optional: `--daily-ticket-limit N`
 caps tickets per rolling 24 hours (default 50; `file_ticket` returns a `rate limit` error past it). `--format json` is available for scripting.
 
 ## 3. Wire up each client
