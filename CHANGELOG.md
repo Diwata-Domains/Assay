@@ -7,6 +7,11 @@
 - client keys (`assay key create --kind client --project --daily-ticket-limit`) and named projects (`assay project seed`)
 - `ASSAY_PUBLIC_URL` sets the base URL for ticket links
 - client setup guide: `docs/agent-ticketing.md`
+- `report_issue` ticket tool: search open tickets in all projects by title, description and comments, then append the report as a sighting (after a yes) or file new (CP-009)
+- tickets count `sightings`; `source` accepts `app` and `page`
+
+### Changed
+- `file_ticket` duplicate hints use full-text matching across all projects and include each match's project
 
 ## [0.3.3] — 2026-06-26
 

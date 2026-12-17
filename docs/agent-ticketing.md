@@ -99,12 +99,13 @@ DAEMON_ASSAY_URL=https://assay.diwata.domains
 DAEMON_ASSAY_KEY=<the daemon client key, from SOPS or keychain>
 ```
 
-DAEMON's skills are `file_assay_ticket` and `list_assay_tickets`.
+DAEMON's skills are `file_assay_ticket`, `list_assay_tickets`, `report_assay_issue` and
+`comment_assay_ticket`.
 
 ## What agents can and cannot do
 
-Agents can file, list, read, comment on, and update tickets, link a ticket to a Grain task,
-and list projects. They cannot propose-close, confirm-close, cancel or reopen a ticket over
+Agents can report issues, file, list, read, comment on, and update tickets, link a ticket to a
+Grain task, and list projects. They cannot propose-close, confirm-close, cancel or reopen a ticket over
 MCP. Propose-close and confirm-close are human actions on the dashboard ticket page, as are
 Accept, cancel and reopen. `update_ticket` changes only priority, severity and labels; it
 cannot change state.
@@ -112,8 +113,27 @@ cannot change state.
 ### Ticket lifecycle
 
 Call `list_tickets` before filing. `file_ticket` also returns `possible_duplicates` (open
-tickets in the same project with similar titles) as a non-blocking hint; the ticket is filed
-regardless.
+tickets in any project that match its title and description, each with its project) as a
+non-blocking hint; the ticket is filed regardless.
+
+### Reporting issues from chat
+
+When a person reports a problem in a chat, agents use `report_issue` in two calls:
+
+1. **Search.** Call with `report` (the person's words), and optionally a `title`,
+   `search_terms` (rewordings: "sign in", "login", "auth") and `context`
+   (`app`, `url`, `page`, `session`, `commit`). This call writes nothing. It returns up to five
+   open tickets from all projects, best first, each with its project, sightings, a relative
+   `score`, where it matched (`title`, `description` or `comment`) and a snippet.
+2. **Ask, then act.** Show the closest match ("Looks like ASSAY-42 in conclave, add to it?").
+   - On a yes, call again with `append_to=<id>`. The report becomes a comment headed
+     `Reported again (sighting N) by <client> · app <app> · <url>` and the ticket's `sightings`
+     goes up by one. Done and canceled tickets take no new reports: file a new one.
+   - On a no, or with no match, call again with `file_new=true` and a `title`. The project is
+     `project` if given, else `context.app` if it names a project, else unassigned.
+
+Matching is full-text (stemmed) over titles, descriptions and comments; the agent decides
+whether a candidate is really the same issue. A plain `comment_ticket` never adds a sighting.
 
 triage -> (human **Accept**) -> todo -> (agent `link_ticket_task`) -> in_progress ->
 verification -> in_review -> (human confirm-close) -> done
