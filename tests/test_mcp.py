@@ -56,7 +56,7 @@ def test_tools_lists_full_contract(tmp_path: Path) -> None:
     resp = client.get("/mcp/tools", headers={"X-Assay-Key": key})
     assert resp.status_code == 200
     names = {t["name"] for t in resp.json()["tools"]}
-    assert {"run_verification", "get_report", "get_status", "list_runs", "approve_baseline"} <= names
+    assert {"run_verification", "get_report", "get_status", "list_runs", "list_baselines"} <= names
 
 
 def test_manifest_served(tmp_path: Path) -> None:
@@ -139,7 +139,7 @@ def test_get_status_pending_for_unknown(tmp_path: Path) -> None:
     assert status["status"] == "pending"
 
 
-def test_list_runs_and_baseline_loop(tmp_path: Path) -> None:
+def test_list_runs_and_baselines(tmp_path: Path) -> None:
     client, key = _setup(tmp_path)
     with patch("assay.api.service._default_runner", _fake_runner):
         run = client.post(
@@ -156,12 +156,7 @@ def test_list_runs_and_baseline_loop(tmp_path: Path) -> None:
     ).json()["result"]["runs"]
     assert len(runs) == 1
 
-    approve = client.post(
-        "/mcp/call",
-        headers={"X-Assay-Key": key},
-        json={"tool": "approve_baseline", "input": {"verification_id": vid}},
-    ).json()["result"]
-    assert approve["review_status"] == "approved"
+    store.set_baseline(vid, Path(ingest_app.state.store_db))
 
     baselines = client.post(
         "/mcp/call",
@@ -179,13 +174,3 @@ def test_unknown_tool_returns_error(tmp_path: Path) -> None:
         json={"tool": "frobnicate", "input": {}},
     )
     assert "Unknown tool" in resp.json()["error"]
-
-
-def test_approve_unknown_packet_returns_error(tmp_path: Path) -> None:
-    client, key = _setup(tmp_path)
-    resp = client.post(
-        "/mcp/call",
-        headers={"X-Assay-Key": key},
-        json={"tool": "approve_baseline", "input": {"verification_id": "missing"}},
-    )
-    assert resp.json()["error"] is not None

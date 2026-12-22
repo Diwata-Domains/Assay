@@ -10,6 +10,11 @@
 - `report_issue` ticket tool: search open tickets in all projects by title, description and comments, then append the report as a sighting (after a yes) or file new (CP-009)
 - tickets count `sightings`; `source` accepts `app` and `page`
 
+### Security
+- website (`app`) keys can only send reports (`/ingest`, `/ping`); verification tools, `GET /baselines` and `/promotions` refuse them
+- no API key of any kind can set, approve or reject a baseline, over `/mcp/v1`, `/mcp/call` or `/baselines/*`; the dashboard and the local `assay baseline` command still can
+- `set_baseline`, `approve_baseline` and `reject_baseline` are gone from the agent contract, and MCP tool lists show only what the calling key may use
+
 ### Changed
 - `file_ticket` duplicate hints use full-text matching across all projects and include each match's project
 

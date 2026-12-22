@@ -5,7 +5,8 @@
 
 This is the agent surface. Every tool dispatches to ``assay.api.service`` which drives the
 real runner, store, and diff — there is no canned data. All ``/mcp/*`` routes require a valid
-API key (``X-Assay-Key``); the contract an agent reads is ``assay.contracts``.
+API key (``X-Assay-Key``), and ``assay.keys.permissions`` decides which tools its kind may list
+and call; the contract an agent reads is ``assay.contracts``.
 """
 
 from __future__ import annotations
@@ -17,14 +18,15 @@ from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel
 
 from assay.api import service
-from assay.contracts.manifest import TOOLS, build_manifest
-from assay.keys.store import verify_key_project
+from assay.contracts.manifest import build_manifest
+from assay.keys.permissions import tool_refusal, usable_tools
+from assay.keys.store import KeyMatch, verify_key_project
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/mcp", tags=["mcp"])
 
 
-def _require_api_key(request: Request, x_assay_key: str | None) -> None:
+def _require_api_key(request: Request, x_assay_key: str | None) -> KeyMatch:
     if not x_assay_key:
         raise HTTPException(status_code=401, detail="missing X-Assay-Key header")
     store = getattr(request.app.state, "key_store", "~/.assay/keys.json")
@@ -32,6 +34,7 @@ def _require_api_key(request: Request, x_assay_key: str | None) -> None:
     if match is None:
         raise HTTPException(status_code=401, detail="invalid or revoked API key")
     request.state.project_id = match.project_id
+    return match
 
 
 def _store_db(request: Request) -> str:
@@ -47,8 +50,8 @@ async def list_tools(
     request: Request,
     x_assay_key: str | None = Header(default=None),
 ) -> dict[str, Any]:
-    _require_api_key(request, x_assay_key)
-    return {"tools": TOOLS}
+    caller = _require_api_key(request, x_assay_key)
+    return {"tools": usable_tools(caller.kind)}
 
 
 @router.get("/manifest")
@@ -56,8 +59,8 @@ async def manifest(
     request: Request,
     x_assay_key: str | None = Header(default=None),
 ) -> dict[str, Any]:
-    _require_api_key(request, x_assay_key)
-    return build_manifest()
+    caller = _require_api_key(request, x_assay_key)
+    return build_manifest(usable_tools(caller.kind))
 
 
 class CallRequest(BaseModel):
@@ -71,14 +74,20 @@ async def call_tool(
     body: CallRequest,
     x_assay_key: str | None = Header(default=None),
 ) -> dict[str, Any]:
-    _require_api_key(request, x_assay_key)
+    caller = _require_api_key(request, x_assay_key)
+    refusal = tool_refusal(caller.kind, body.tool)
+    if refusal is not None:
+        raise HTTPException(status_code=403, detail=refusal)
     return dispatch_verification_tool(
         body.tool, body.input, store_db=_store_db(request), output_dir=_output_dir(request)
     )
 
 
 def dispatch_verification_tool(tool: str, inp: dict[str, Any], *, store_db: str, output_dir: str) -> dict[str, Any]:
-    """Run one verification tool; returns ``{"result", "error"}`` and never raises ServiceError."""
+    """Run one verification tool; returns ``{"result", "error"}`` and never raises ServiceError.
+
+    Callers check ``assay.keys.permissions.tool_refusal`` first.
+    """
     try:
         if tool == "run_verification":
             target = str(inp.get("target", "")).strip()
@@ -167,14 +176,6 @@ def dispatch_verification_tool(tool: str, inp: dict[str, Any], *, store_db: str,
         if tool == "list_baselines":
             baselines = service.list_baselines(store_db=store_db)
             return {"result": {"baselines": baselines}, "error": None}
-
-        if tool in ("approve_baseline", "reject_baseline", "set_baseline"):
-            vid = str(inp.get("verification_id", "")).strip()
-            if not vid:
-                return {"result": None, "error": f"{tool} requires 'verification_id'"}
-            fn = getattr(service, tool)
-            result = fn(vid, store_db=store_db)
-            return {"result": result, "error": None}
 
     except service.ServiceError as exc:
         return {"result": None, "error": str(exc)}

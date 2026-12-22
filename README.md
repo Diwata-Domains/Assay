@@ -200,7 +200,6 @@ the source of truth.
    assay run --target https://app.example.com --task-id TASK-0001 --format json
    assay check --format json
    assay key create --name agent --format json
-   assay baseline approve VERIFY-0001-001 --format json
    assay baseline list --format json
    ```
 
@@ -218,7 +217,8 @@ the source of truth.
    persistence. Optional pixel diff failures are logged and do not prevent ingest.
 
 3. **MCP server** — `GET /mcp/tools`, `GET /mcp/manifest`, `POST /mcp/call`. All `/mcp/*` and
-   `/baselines*` routes require a valid API key (`X-Assay-Key`). The tools cover the full loop:
+   `/baselines` routes require a valid API key (`X-Assay-Key`), and the tool lists show only what
+   that key may use:
 
    | tool | purpose |
    |------|---------|
@@ -227,17 +227,27 @@ the source of truth.
    | `get_status` | poll a `verification_id` (`pending` / `complete`) |
    | `list_runs` | list runs, filter by `task_id` / `outcome` |
    | `list_baselines` | list set baselines |
-   | `approve_baseline` / `reject_baseline` / `set_baseline` | drive the baseline workflow |
 
    ```bash
    KEY=$(assay key create --name agent --format json | tail -1 | python -c 'import sys,json;print(json.load(sys.stdin)["key"])')
 
    curl -s localhost:8000/mcp/call -H "X-Assay-Key: $KEY" \
      -d '{"tool":"run_verification","input":{"target":"https://app.example.com"}}'
-
-   curl -s localhost:8000/mcp/call -H "X-Assay-Key: $KEY" \
-     -d '{"tool":"approve_baseline","input":{"verification_id":"VERIFY-0001-001"}}'
    ```
+
+### What each kind of key can do
+
+| Key kind | Made with | Send reports (`/ingest`, `/ping`) | Verification tools, `GET /baselines`, `/promotions` | Ticket tools | Change a baseline |
+|---|---|---|---|---|---|
+| `app` | `--project <name>`, or a project's page in the dashboard | yes | no | no | no |
+| `service` | `assay key create` with no `--project` | yes | yes | no | no |
+| `client` | `--kind client` | yes | yes | yes | no |
+
+**A key that ships inside a website must be an `app` key**, because anyone can read it out of the
+page. A key created without `--project` is a `service` key. `assay key list` shows each key's kind.
+
+Setting, approving or rejecting a baseline is a person's decision. It is done in the dashboard or
+with the local `assay baseline set|approve|reject` command; no API key can do it.
 
 ### Agent ticketing
 
@@ -247,8 +257,7 @@ client key: `file_ticket`, `list_tickets`, `get_ticket`, `comment_ticket`, `upda
 [docs/agent-ticketing.md](docs/agent-ticketing.md) for key creation, Claude Code, Codex and
 DAEMON setup.
 
-Baselines are also manageable headlessly over API-key HTTP: `GET /baselines`,
-`POST /baselines/set|approve|reject` (body `{"verification_id": "..."}`) — no dashboard needed.
+Baselines can be listed over API-key HTTP with `GET /baselines`.
 
 ---
 

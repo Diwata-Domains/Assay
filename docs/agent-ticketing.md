@@ -4,11 +4,16 @@ Agents (Claude Code, Codex, DAEMON) file and follow tickets in Assay over one en
 `POST /mcp/v1`. The URL is `https://assay.diwata.domains/mcp/v1`. Auth is the `X-Assay-Key`
 header. Only POST is served.
 
-Two kinds of key matter:
+Which key you need:
 
 - A **client** key is required for the 7 ticket tools: `file_ticket`, `list_tickets`,
   `get_ticket`, `comment_ticket`, `update_ticket`, `link_ticket_task`, `list_projects`.
-- Any valid key works for the 9 verification tools.
+- A **client** or **service** key works for the 6 verification tools (`run_verification`,
+  `code_review`, `get_report`, `get_status`, `list_runs`, `list_baselines`).
+
+A website (**app**) key gets no tools at all; it can only send reports. No key can set, approve or
+reject a baseline: a person does that in the dashboard or with the local CLI. `tools/list` shows
+only the tools the calling key may use.
 
 Keys are never committed. Keep them in SOPS or the macOS keychain, and refer to them below
 as `$ASSAY_CLAUDE_KEY`, `$ASSAY_CODEX_KEY` and `$ASSAY_DAEMON_KEY`.

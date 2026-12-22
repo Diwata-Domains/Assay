@@ -5,10 +5,10 @@
 
 This is the machine seam Grain pulls from: it lists packets an operator has
 promoted out of the triage inbox (`/inbox`), and lets Grain acknowledge each one
-once imported so it drops out of the pull list. Auth is the same `X-Assay-Key`
-trust as `POST /ingest` — Grain has no Warden session to present, so this router
-is added to the Warden `public_prefixes` allowlist in `ingest/app.py` and relies
-entirely on `_require_api_key` for authentication.
+once imported so it drops out of the pull list. Auth is an `X-Assay-Key`
+of any kind but `app` (website keys only send reports) — Grain has no Warden
+session to present, so this router is added to the Warden `public_prefixes`
+allowlist in `ingest/app.py` and relies entirely on `_require_non_app_key`.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from grain_contracts.verification import State
 from pydantic import BaseModel
 
 from assay.ingest.api import _candidate_png
-from assay.keys.require import _require_api_key
+from assay.keys.require import _require_non_app_key
 from assay.store.db import (
     advance_ticket,
     get_packet,
@@ -60,7 +60,7 @@ def _promotion_row(packet: dict[str, object]) -> dict[str, object]:
 @router.get("/promotions")
 async def list_promotions(
     request: Request,
-    _key: str = Depends(_require_api_key),
+    _key: str = Depends(_require_non_app_key),
 ) -> dict[str, object]:
     packets = list_packets_page(_db_path(request), triage_status="promoted")
     return {"promotions": [_promotion_row(p) for p in packets]}
@@ -71,7 +71,7 @@ async def ack_promotion(
     verification_id: str,
     request: Request,
     body: Optional[AckRequest] = None,  # noqa: UP007
-    _key: str = Depends(_require_api_key),
+    _key: str = Depends(_require_non_app_key),
 ) -> dict[str, object]:
     db = _db_path(request)
     packet = get_packet(verification_id, db)

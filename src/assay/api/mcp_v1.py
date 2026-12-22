@@ -6,7 +6,8 @@
 Stateless with JSON responses, so a caller can send a single ``tools/call`` POST with no
 ``initialize`` handshake. Every request must carry a valid ``X-Assay-Key``; the verified
 ``KeyMatch`` rides the ASGI scope state into the handlers. Ticket tools need a client key
-(enforced by ``call_ticket_tool``); verification tools accept any valid key, like ``/mcp/call``.
+(enforced by ``call_ticket_tool``); verification tools follow ``assay.keys.permissions``, like
+``/mcp/call``. ``tools/list`` shows only what the calling key may use.
 """
 
 from __future__ import annotations
@@ -29,10 +30,11 @@ from starlette.types import Receive, Scope, Send
 
 from assay.api.mcp import dispatch_verification_tool
 from assay.contracts.manifest import TOOLS
+from assay.keys.permissions import BASELINE_CHANGE_TOOLS, tool_refusal, usable_tools
 from assay.keys.store import KeyMatch, verify_key_project
 from assay.tickets.tools import TICKET_TOOLS, TicketToolError, call_ticket_tool
 
-_VERIFICATION_NAMES = frozenset(t["name"] for t in TOOLS)
+_VERIFICATION_NAMES = frozenset(t["name"] for t in TOOLS) | BASELINE_CHANGE_TOOLS
 _TICKET_NAMES = frozenset(t["name"] for t in TICKET_TOOLS)
 
 
@@ -43,10 +45,12 @@ def _public_url() -> str:
 async def _list_tools(
     ctx: ServerRequestContext[Any], params: types.PaginatedRequestParams | None
 ) -> types.ListToolsResult:
+    caller, _ = _app_state(ctx)
+    ticket_tools = TICKET_TOOLS if caller.kind == "client" else []
     return types.ListToolsResult(
         tools=[
             types.Tool(name=t["name"], description=t["description"], input_schema=t["input_schema"])
-            for t in [*TOOLS, *TICKET_TOOLS]
+            for t in [*usable_tools(caller.kind), *ticket_tools]
         ]
     )
 
@@ -89,6 +93,9 @@ async def _call_tool(ctx: ServerRequestContext[Any], params: types.CallToolReque
         return _ok(out)
 
     if name in _VERIFICATION_NAMES:
+        refusal = tool_refusal(caller.kind, name)
+        if refusal is not None:
+            return _error(refusal)
         output_dir = str(getattr(state, "output_dir", "./assay-output"))
         res = await anyio.to_thread.run_sync(
             lambda: dispatch_verification_tool(name, args, store_db=store_db, output_dir=output_dir)

@@ -77,11 +77,11 @@ def test_mcp_v1_no_trailing_slash(env: dict[str, str], client: TestClient) -> No
     assert "result" in body
 
 
-def test_tools_list_has_17_tools(env: dict[str, str], client: TestClient) -> None:
+def test_client_key_lists_14_tools(env: dict[str, str], client: TestClient) -> None:
     resp = _rpc(client, "tools/list", {}, env["client"])
     names = {t["name"] for t in resp.json()["result"]["tools"]}
     expected = {t["name"] for t in TOOLS} | {t["name"] for t in TICKET_TOOLS}
-    assert len(expected) == 17
+    assert len(expected) == 14
     assert names == expected
 
 
@@ -114,13 +114,13 @@ def test_app_key_cannot_call_ticket_tools(env: dict[str, str], client: TestClien
 
 
 def test_verification_tool_over_mcp_v1(env: dict[str, str], client: TestClient) -> None:
-    result = _call(client, env["app"], "list_runs", {})
+    result = _call(client, env["client"], "list_runs", {})
     assert result["isError"] is False
     assert result["structuredContent"] == {"runs": []}
 
 
 def test_verification_tool_error_is_tool_error(env: dict[str, str], client: TestClient) -> None:
-    result = _call(client, env["app"], "get_report", {})
+    result = _call(client, env["client"], "get_report", {})
     assert result["isError"] is True
     assert "verification_id" in result["content"][0]["text"]
 

@@ -37,7 +37,8 @@ from assay.ingest.gate_sso import (
     complete_handoff,
     gate_sso_enabled,
 )
-from assay.keys.require import _require_api_key
+from assay.keys.permissions import BASELINE_REFUSAL
+from assay.keys.require import _require_api_key, _require_non_app_key
 
 # Where unauthenticated requests are sent to authenticate. Defaults to the local
 # "/login" route for dev; in production the operator points this at Gate
@@ -1156,25 +1157,14 @@ async def verification_status(verification_id: str, request: Request) -> dict[st
 
 
 # ---------------------------------------------------------------------------
-# Agent baseline management — API-key authenticated, headless (no dashboard)
+# Baselines over an API key — read-only; changing one is a human action
 # ---------------------------------------------------------------------------
-
-
-class BaselineRequest(BaseModel):
-    verification_id: str
-
-    @field_validator("verification_id")
-    @classmethod
-    def non_empty(cls, v: str) -> str:
-        if not v.strip():
-            raise ValueError("verification_id must be a non-empty string")
-        return v
 
 
 @app.get("/baselines")
 async def baselines_list(
     request: Request,
-    _key: str = Depends(_require_api_key),
+    _key: str = Depends(_require_non_app_key),
 ) -> dict[str, object]:
     from assay.api import service
 
@@ -1182,45 +1172,11 @@ async def baselines_list(
 
 
 @app.post("/baselines/set")
-async def baselines_set(
-    request: Request,
-    body: BaselineRequest,
-    _key: str = Depends(_require_api_key),
-) -> dict[str, object]:
-    from assay.api import service
-
-    try:
-        return service.set_baseline(body.verification_id, store_db=request.app.state.store_db)
-    except service.ServiceError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-
-
 @app.post("/baselines/approve")
-async def baselines_approve(
-    request: Request,
-    body: BaselineRequest,
-    _key: str = Depends(_require_api_key),
-) -> dict[str, object]:
-    from assay.api import service
-
-    try:
-        return service.approve_baseline(body.verification_id, store_db=request.app.state.store_db)
-    except service.ServiceError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-
-
 @app.post("/baselines/reject")
-async def baselines_reject(
-    request: Request,
-    body: BaselineRequest,
-    _key: str = Depends(_require_api_key),
-) -> dict[str, object]:
-    from assay.api import service
-
-    try:
-        return service.reject_baseline(body.verification_id, store_db=request.app.state.store_db)
-    except service.ServiceError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+async def baselines_change_refused(_key: str = Depends(_require_api_key)) -> None:
+    # Kept so an old caller gets the reason rather than a 404 or a login redirect.
+    raise HTTPException(status_code=403, detail=BASELINE_REFUSAL)
 
 
 _KEYS_STYLE = (

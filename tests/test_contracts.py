@@ -31,11 +31,14 @@ def test_full_loop_tools_present() -> None:
         "get_status",
         "list_runs",
         "list_baselines",
-        "approve_baseline",
-        "reject_baseline",
-        "set_baseline",
     }
     assert expected <= names
+
+
+def test_contract_offers_no_way_to_change_a_baseline() -> None:
+    m = build_manifest()
+    assert not {"set_baseline", "approve_baseline", "reject_baseline"} & {t["name"] for t in m["tools"]}
+    assert [e["path"] for e in m["endpoints"] if e["path"].startswith("/baselines")] == ["/baselines"]
 
 
 def test_committed_json_matches_module() -> None:

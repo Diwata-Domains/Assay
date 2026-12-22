@@ -5,13 +5,13 @@
 
 This manifest describes every tool an agent can call to drive the verification loop
 headlessly, the JSON Schema for each tool's input, and the HTTP endpoints that back them.
-The MCP server (`/mcp/tools`, `/mcp/manifest`) serves this verbatim, so an agent never has
-to guess the contract. Keep this in sync with `src/assay/api/service.py`.
+The MCP server (`/mcp/tools`, `/mcp/manifest`) serves the tools the calling key may use, so an
+agent never has to guess the contract. Keep this in sync with `src/assay/api/service.py`.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Optional
 
 CONTRACT_VERSION = "1"
 
@@ -150,56 +150,6 @@ TOOLS: list[dict[str, Any]] = [
         "http": {"method": "POST", "path": "/mcp/call", "tool": "list_baselines"},
         "input_schema": {"type": "object", "properties": {}},
     },
-    {
-        "name": "approve_baseline",
-        "description": (
-            "Approve a packet: make it the baseline for its URL and mark review_status=approved."
-            " The agent's equivalent of the dashboard Approve button."
-        ),
-        "http": {"method": "POST", "path": "/mcp/call", "tool": "approve_baseline"},
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "verification_id": {
-                    "type": "string",
-                    "description": "The packet to approve as the new baseline.",
-                }
-            },
-            "required": ["verification_id"],
-        },
-    },
-    {
-        "name": "reject_baseline",
-        "description": (
-            "Reject a packet: mark review_status=rejected and keep the existing baseline."
-        ),
-        "http": {"method": "POST", "path": "/mcp/call", "tool": "reject_baseline"},
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "verification_id": {
-                    "type": "string",
-                    "description": "The packet to reject.",
-                }
-            },
-            "required": ["verification_id"],
-        },
-    },
-    {
-        "name": "set_baseline",
-        "description": "Make a packet the baseline for its URL without recording a review verdict.",
-        "http": {"method": "POST", "path": "/mcp/call", "tool": "set_baseline"},
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "verification_id": {
-                    "type": "string",
-                    "description": "The packet to set as baseline.",
-                }
-            },
-            "required": ["verification_id"],
-        },
-    },
 ]
 
 ENDPOINTS: list[dict[str, Any]] = [
@@ -240,29 +190,11 @@ ENDPOINTS: list[dict[str, Any]] = [
         "auth": "X-Assay-Key",
         "description": "List set baselines as JSON.",
     },
-    {
-        "method": "POST",
-        "path": "/baselines/set",
-        "auth": "X-Assay-Key",
-        "description": "Set a packet as baseline (body: {verification_id}).",
-    },
-    {
-        "method": "POST",
-        "path": "/baselines/approve",
-        "auth": "X-Assay-Key",
-        "description": "Approve a packet as baseline (body: {verification_id}).",
-    },
-    {
-        "method": "POST",
-        "path": "/baselines/reject",
-        "auth": "X-Assay-Key",
-        "description": "Reject a packet (body: {verification_id}).",
-    },
 ]
 
 
-def build_manifest() -> dict[str, Any]:
-    """Return the full agent contract manifest."""
+def build_manifest(tools: Optional[list[dict[str, Any]]] = None) -> dict[str, Any]:  # noqa: UP007
+    """Return the agent contract manifest, listing ``tools`` when given, else every tool."""
     return {
         "contract_version": CONTRACT_VERSION,
         "service": "assay",
@@ -273,9 +205,13 @@ def build_manifest() -> dict[str, Any]:
         ),
         "auth": {
             "header": "X-Assay-Key",
-            "note": "All /mcp/* and /baselines* endpoints require a valid API key.",
+            "note": (
+                "All /mcp/* and /baselines endpoints require a valid API key. app keys can only"
+                " send reports (/ingest). No key can set, approve or reject a baseline: a person"
+                " does that in the dashboard or with the local CLI."
+            ),
         },
-        "tools": TOOLS,
+        "tools": TOOLS if tools is None else tools,
         "endpoints": ENDPOINTS,
         "payload_schema": "assay_payload.schema.json",
     }

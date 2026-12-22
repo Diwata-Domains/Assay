@@ -1,4 +1,4 @@
-"""Tests: API-key authenticated headless baseline endpoints (/baselines*)."""
+"""Tests: listing baselines over an API key. Refused changes: test_key_permissions.py."""
 
 from __future__ import annotations
 
@@ -42,47 +42,9 @@ def test_baselines_list_requires_key(tmp_path: Path) -> None:
     assert client.get("/baselines").status_code == 401
 
 
-def test_baselines_set_then_list(tmp_path: Path) -> None:
+def test_baselines_list(tmp_path: Path) -> None:
     client, key = _setup(tmp_path)
-    resp = client.post(
-        "/baselines/set",
-        headers={"X-Assay-Key": key},
-        json={"verification_id": "VERIFY-0050-001"},
-    )
-    assert resp.status_code == 200
-    assert resp.json()["url"] == "https://example.com/page"
+    store.set_baseline("VERIFY-0050-001", tmp_path / "store.db")
 
     listed = client.get("/baselines", headers={"X-Assay-Key": key}).json()["baselines"]
     assert listed == [{"url": "https://example.com/page", "verification_id": "VERIFY-0050-001"}]
-
-
-def test_baselines_approve(tmp_path: Path) -> None:
-    client, key = _setup(tmp_path)
-    resp = client.post(
-        "/baselines/approve",
-        headers={"X-Assay-Key": key},
-        json={"verification_id": "VERIFY-0050-001"},
-    )
-    assert resp.status_code == 200
-    assert resp.json()["review_status"] == "approved"
-
-
-def test_baselines_reject(tmp_path: Path) -> None:
-    client, key = _setup(tmp_path)
-    resp = client.post(
-        "/baselines/reject",
-        headers={"X-Assay-Key": key},
-        json={"verification_id": "VERIFY-0050-001"},
-    )
-    assert resp.status_code == 200
-    assert resp.json()["review_status"] == "rejected"
-
-
-def test_baselines_set_unknown_returns_404(tmp_path: Path) -> None:
-    client, key = _setup(tmp_path)
-    resp = client.post(
-        "/baselines/set",
-        headers={"X-Assay-Key": key},
-        json={"verification_id": "missing"},
-    )
-    assert resp.status_code == 404
