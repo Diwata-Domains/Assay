@@ -61,6 +61,10 @@ def gather_diff(
     if not repo_path.exists():
         raise DiffGatherError(f"repo path does not exist: {repo_path}")
 
+    for ref in (base, head):
+        if ref and ref.startswith("-"):  # git would read it as an option, and --output writes files
+            raise DiffGatherError(f"a git ref may not start with -: {ref}")
+
     args: list[str] = ["diff"]
     if base and head:
         args.append(f"{base}..{head}")

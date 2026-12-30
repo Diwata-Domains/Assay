@@ -16,6 +16,7 @@ browser. Production code passes the default which calls the Docker / direct Play
 from __future__ import annotations
 
 import shutil
+import tempfile
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -52,6 +53,39 @@ def _default_runner(target: str, suite: str, output_dir: str, no_docker: bool) -
     return _runner.run(target, suite=suite, output_dir=output_dir)
 
 
+def _run_and_format(
+    run: Callable[[], RunResult],
+    out: Path,
+    target: str,
+    task_id: Optional[str],
+    verification_id: Optional[str],
+    new_id_only: bool,
+    store_db: str,
+) -> tuple[dict[str, object], _artifacts.ArtifactBundle, str, Optional[Path]]:
+    """Run, then build the packet and copy the screenshot into ``out`` under the packet's id."""
+    run_result = run()
+    try:
+        bundle = _artifacts.collect_artifacts(run_result.output_dir, run_result)
+    except _artifacts.ArtifactError as exc:
+        raise ServiceError(f"failed to read run artifacts: {exc}") from exc
+
+    if new_id_only:
+        refuse_used_id(verification_id, store_db)
+    packet = format_packet(bundle, task_id=task_id, verification_id=verification_id)
+    packet["url"] = bundle.url or target
+    vid = str(packet["verification_id"])
+
+    candidate_png: Optional[Path] = None
+    if bundle.screenshot_path:
+        src = Path(bundle.screenshot_path)
+        if src.exists():
+            dest = out / f"{vid}.png"
+            shutil.copy2(src, dest)
+            packet["artifact_refs"] = [str(dest)]
+            candidate_png = dest
+    return packet, bundle, vid, candidate_png
+
+
 def run_verification(
     target: str,
     *,
@@ -84,26 +118,12 @@ def run_verification(
     out.mkdir(parents=True, exist_ok=True)
 
     run = runner_fn if runner_fn is not None else _default_runner
-    run_result = run(target, suite, output_dir, no_docker)
-    try:
-        bundle = _artifacts.collect_artifacts(run_result.output_dir, run_result)
-    except _artifacts.ArtifactError as exc:
-        raise ServiceError(f"failed to read run artifacts: {exc}") from exc
-
-    if new_id_only:
-        refuse_used_id(verification_id, store_db)
-    packet = format_packet(bundle, task_id=task_id, verification_id=verification_id)
-    packet["url"] = bundle.url or target
-    vid = str(packet["verification_id"])
-
-    candidate_png: Optional[Path] = None
-    if bundle.screenshot_path:
-        src = Path(bundle.screenshot_path)
-        if src.exists():
-            dest = out / f"{vid}.png"
-            shutil.copy2(src, dest)
-            packet["artifact_refs"] = [str(dest)]
-            candidate_png = dest
+    # The runner uses fixed file names, so each run gets a folder of its own: two runs can't mix, and
+    # nothing already in output_dir is overwritten.
+    with tempfile.TemporaryDirectory(prefix=".run-", dir=out.resolve(), ignore_cleanup_errors=True) as run_dir:
+        packet, bundle, vid, candidate_png = _run_and_format(
+            lambda: run(target, suite, run_dir, no_docker), out, target, task_id, verification_id, new_id_only, store_db
+        )
 
     db_path = Path(store_db).expanduser()
     _store.init_db(db_path)

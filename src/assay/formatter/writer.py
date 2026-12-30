@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 
@@ -28,8 +29,8 @@ def write_packet(packet: dict[str, object], output_dir: str) -> Path:
     verified_at = str(packet.get("verified_at", ""))
     verification_id = str(packet.get("verification_id", ""))
 
-    # Make verified_at filename-safe: drop colons and dots
-    ts_safe = verified_at.replace(":", "").replace(".", "").replace("-", "")
+    # verified_at can come from a website, so keep only what is safe in a file name.
+    ts_safe = re.sub(r"[^A-Za-z0-9+]", "", verified_at)[:40]
 
     filename = f"assay-{ts_safe}-{verification_id}.json"
     path = out / filename

@@ -17,16 +17,18 @@ from typing import Optional
 
 from assay.store.db import StoreError, _connect
 
-# No dots or slashes, and not `_diff`: that is how an id's own diff image is named.
+# No dots or slashes. An id also can't look like another file here: an id's own diff image ends in
+# `_diff`, and the local CLI's runner writes `screenshot` and `step-<n>-<label>`.
 _SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
+_RESERVED = re.compile(r"screenshot|step-.*|.*_diff", re.IGNORECASE)
 
 
 def id_problem(verification_id: object, db_path: Path) -> Optional[str]:  # noqa: UP007
     """Why a caller may not use this verification id, or None if they may."""
     if not isinstance(verification_id, str) or not _SAFE.fullmatch(verification_id):
         return "verification_id may only use letters, digits, - and _, up to 128 characters"
-    if verification_id.lower().endswith("_diff"):
-        return "verification_id may not end in _diff"
+    if _RESERVED.fullmatch(verification_id):
+        return "verification_id may not be screenshot, start with step- or end in _diff"
     if db_path.exists() and _taken(verification_id, db_path):
         return f"verification_id {verification_id} is already used; leave it out or use a new one"
     return None

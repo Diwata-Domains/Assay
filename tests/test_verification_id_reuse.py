@@ -6,11 +6,13 @@
 from __future__ import annotations
 
 import base64
+import subprocess
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import bcrypt
 import pytest
 from fastapi.testclient import TestClient
 
@@ -24,6 +26,12 @@ VID = "VERIFY-0089-001"
 PAGE = "https://example.com/page"
 APPROVED, ATTACK = b"approved image", b"attacker image"
 BAD_IDS = ["../../esc", "./" + VID, "a/b", "a\\b", ".hidden", "", " ", "x" * 200, "a\n", "é", VID + "_diff", "a.png"]
+
+
+@pytest.fixture(autouse=True)
+def cheap_hashes(monkeypatch: pytest.MonkeyPatch) -> None:
+    salt = bcrypt.gensalt(4)
+    monkeypatch.setattr("assay.keys.store.bcrypt.gensalt", lambda: salt)
 
 
 @pytest.fixture()
@@ -44,7 +52,7 @@ def out(tmp_path: Path) -> Path:
 
 @pytest.fixture()
 def http(out: Path) -> Iterator[TestClient]:
-    with TestClient(app, follow_redirects=False) as c:
+    with TestClient(app, follow_redirects=False, raise_server_exceptions=False) as c:
         yield c
 
 
@@ -177,3 +185,61 @@ def test_an_unknown_kind_of_key_can_only_send_reports() -> None:
     assert app_key_refusal("something-new") is not None
     assert _kind_of({"kind": "something-new"}) == "app"
     assert _kind_of({}) == "service"  # keys from before kinds existed
+
+
+def test_a_run_never_writes_over_images_in_the_output_folder(
+    http: TestClient, out: Path, ran: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The runner always calls its image screenshot.png, so each run needs a folder of its own."""
+    (out / "screenshot.png").write_bytes(APPROVED)
+    used: list[Path] = []
+
+    def runner(target: str, suite: str, output_dir: str, no_docker: bool) -> Any:
+        used.append(Path(output_dir))
+        (used[0] / "screenshot.png").write_bytes(ATTACK)
+        return SimpleNamespace(output_dir=output_dir)
+
+    monkeypatch.setattr(service, "_default_runner", runner)
+    assert _tool(http, "/mcp/call", _key("client"), "run_verification", {"target": PAGE}) == ""
+    assert (out / "screenshot.png").read_bytes() == APPROVED
+    assert used[0].is_absolute() and not used[0].exists()
+
+
+@pytest.mark.parametrize("vid", ["screenshot", "Screenshot", "step-0-home", "Step-1"])
+def test_names_the_runner_uses_are_not_ids(http: TestClient, out: Path, vid: str) -> None:
+    assert _ingest(http, _key("app"), vid) == 200
+    assert not (out / f"{vid}.png").exists()
+
+
+@pytest.mark.parametrize("path", ["/mcp/call", "/mcp/v1"])
+@pytest.mark.parametrize("side", ["base", "head"])
+def test_a_review_cannot_make_git_write_files(
+    http: TestClient, out: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str, side: str
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.test"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    (repo / "f").write_text("one\n")
+    subprocess.run([*git, "add", "f"], check=True)
+    subprocess.run([*git, "commit", "-qm", "one"], check=True)
+    (repo / "f").write_text("two\n")
+    (out / "review").mkdir()
+    monkeypatch.setattr(service, "_default_review_client", lambda model: object())
+    before = _snapshot(out)
+    # git reads "--output=<out>/review/../<id>.png" out of "<base>..<head>"
+    refs = {"base": f"--output={out}/review/", "head": f"/{VID}.png"} if side == "base" else {
+        "base": "HEAD", "head": "--output=x"}  # fmt: skip
+    error = _tool(http, path, _key("client"), "code_review", {"repo": str(repo), **refs})
+    assert "may not start with -" in error
+    assert _snapshot(out) == before
+
+
+@pytest.mark.parametrize("captured_at", ["2026/12/22", "../../x", "z" * 400])
+def test_a_report_with_an_odd_time_is_kept(http: TestClient, out: Path, captured_at: str) -> None:
+    body = {
+        "captured_at": captured_at, "url": PAGE, "viewport": {"width": 8, "height": 8}, "user_agent": "pytest",
+        "screenshot": base64.b64encode(ATTACK).decode(), "user_comment": "it broke", "metadata": {}, "kind": "report",
+    }  # fmt: skip
+    assert http.post("/ingest", json=body, headers={"X-Assay-Key": _key("app")}).status_code == 200
+    assert db.count_packets(Path(app.state.store_db)) == 2
