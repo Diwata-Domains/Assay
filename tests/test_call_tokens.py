@@ -218,3 +218,29 @@ def test_an_assay_key_still_works_without_the_hub(
     raw = create_key(app.state.key_store, label="codex", kind="client")
     assert _post(client, _call(), None, **{"X-Assay-Key": raw}).status_code == 200
     assert _tickets()[0]["reporter"] == "codex"
+
+
+def test_removing_keys_address_stops_tokens_even_with_its_keys_in_memory(
+    key: Key, client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _post(client, _call(), key.token()).status_code == 200
+    monkeypatch.delenv("ASSAY_CALL_KEYS_URL")
+    assert _post(client, _call(), key.token()).status_code == 401
+
+
+def test_the_tool_that_runs_must_be_the_one_the_token_names(
+    key: Key, client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Even if the check before it were to read the body differently from the MCP library."""
+    monkeypatch.setattr(call_token, "tool_wanted", lambda body: "assay.list_projects")
+    result = _post(client, _call(), key.token("assay.list_projects")).json()["result"]
+    assert result["isError"] is True
+    assert _tickets() == []
+
+
+@pytest.mark.parametrize("method", ["GET", "DELETE"])
+def test_a_token_is_only_good_for_post(key: Key, client: TestClient, method: str) -> None:
+    headers = {"Authorization": f"Bearer {key.token()}", "Accept": "application/json, text/event-stream"}
+    resp = client.request(method, "/mcp/v1", json=_call(), headers=headers)
+    assert resp.status_code == 405
+    assert _tickets() == []

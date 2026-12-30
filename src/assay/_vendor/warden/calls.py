@@ -46,7 +46,7 @@ def verify_call_token(token: str, audience: str, tool: str, keys: dict[str, Any]
 
     Raises:
         UnknownSigningKey: Signed by a key not in ``keys``. Fetch them again, once, and retry.
-        TokenExpired: Past its 60 seconds.
+        TokenExpired: Past its 60 seconds and the 5 allowed for clocks.
         TokenInvalid: Anything else.
     """
     try:

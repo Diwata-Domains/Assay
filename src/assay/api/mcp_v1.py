@@ -188,7 +188,7 @@ class _AssayKeyGate:
         await session_manager.handle_request(scope, receive, send)
 
     async def _with_token(self, token: str, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["method"] != "POST":
+        if scope["method"] != "POST":  # a GET would open a stream that never ends
             await JSONResponse({"detail": "method not allowed"}, status_code=405, headers={"Allow": "POST"})(
                 scope, receive, send
             )
