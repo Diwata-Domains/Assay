@@ -25,10 +25,10 @@ dependencies = [
     "fastapi>=0.111",
     "jsonschema>=4.23",
     "mcp>=2.3,<3",
-    "PyJWT>=2.8",
+    "PyJWT[crypto]>=2.10",
     "python-multipart>=0.0.9",
     # Shared-auth lib `warden` is vendored at src/assay/_vendor/warden (it is not
-    # published to PyPI); it needs starlette directly. PyJWT>=2.8 above also covers it.
+    # published to PyPI); it needs starlette directly. PyJWT above also covers it.
     "starlette>=0.36",
     "typer>=0.12",
     "uvicorn>=0.29",

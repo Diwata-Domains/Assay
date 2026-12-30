@@ -188,6 +188,20 @@ TICKET_TOOLS: list[dict[str, Any]] = [
 ]
 
 
+# How risky each tool is (L0 reads, L3 writes). The MCP hub hides a tool whose level here differs
+# from its row in packages/grimoire/grimoire/tools/assay.yaml.
+TICKET_TOOL_LEVELS = {
+    "list_projects": "L0",
+    "list_tickets": "L0",
+    "get_ticket": "L0",
+    "file_ticket": "L3",
+    "report_issue": "L3",
+    "comment_ticket": "L3",
+    "update_ticket": "L3",
+    "link_ticket_task": "L3",
+}
+
+
 def _str_arg(args: dict[str, Any], key: str, *, required: bool = False) -> Optional[str]:  # noqa: UP007
     value = args.get(key)
     if value is None:
