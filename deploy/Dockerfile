@@ -25,7 +25,8 @@ COPY --from=builder /usr/local/bin /usr/local/bin
 COPY products/assay/src ./src
 COPY products/assay/deploy/assay.container.toml /etc/assay/assay.toml
 
-RUN mkdir -p /data/assay-output
+# A new /data volume copies this owner. Without it the volume is root's and Assay can't start.
+RUN mkdir -p /data/assay-output && chown -R app:app /data
 
 ENV ASSAY_ADMIN_EMAIL=""
 ENV ASSAY_ADMIN_PASSWORD_HASH=""
