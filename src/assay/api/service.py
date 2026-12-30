@@ -26,12 +26,24 @@ from assay.runner import artifacts as _artifacts
 from assay.runner import runner as _runner
 from assay.runner.runner import RunResult
 from assay.store import db as _store
+from assay.store.ids import id_problem
 
 RunnerFn = Callable[[str, str, str, bool], RunResult]
 
 
 class ServiceError(Exception):
     """Raised when a verification or report request cannot be fulfilled."""
+
+
+def refuse_used_id(verification_id: Optional[str], store_db: str) -> None:
+    """Raise unless the id is absent, or new and well formed."""
+    if verification_id:
+        try:
+            problem = id_problem(verification_id, Path(store_db).expanduser())
+        except _store.StoreError as exc:
+            raise ServiceError(str(exc)) from exc
+        if problem:
+            raise ServiceError(problem)
 
 
 def _default_runner(target: str, suite: str, output_dir: str, no_docker: bool) -> RunResult:
@@ -52,15 +64,21 @@ def run_verification(
     runner_fn: Optional[RunnerFn] = None,
     compare: bool = True,
     threshold: float = 0.1,
+    new_id_only: bool = False,
 ) -> dict[str, object]:
     """Run a real verification: execute the runner, format + persist a packet, diff baseline.
 
     Returns a structured result dict (the report shape used everywhere):
     ``verification_id``, ``outcome``, ``packet_path``, ``url``, ``task_id``, ``summary``,
     ``artifact_refs``, ``diff`` (when a baseline exists), and ``regression`` (bool).
+
+    With ``new_id_only``, set for every caller that uses an API key, a ``verification_id`` that is
+    already stored is refused. It is checked again after the run, which can take minutes.
     """
     if not target:
         raise ServiceError("target is required")
+    if new_id_only:
+        refuse_used_id(verification_id, store_db)
 
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -72,6 +90,8 @@ def run_verification(
     except _artifacts.ArtifactError as exc:
         raise ServiceError(f"failed to read run artifacts: {exc}") from exc
 
+    if new_id_only:
+        refuse_used_id(verification_id, store_db)
     packet = format_packet(bundle, task_id=task_id, verification_id=verification_id)
     packet["url"] = bundle.url or target
     vid = str(packet["verification_id"])
@@ -230,6 +250,7 @@ def run_code_review(
     agent_count: int = 2,
     needs_fix_threshold: int = 1,
     client: Optional[object] = None,
+    new_id_only: bool = False,
 ) -> dict[str, object]:
     """Run the adversarial code-review mode and persist a schema-valid packet.
 
@@ -248,6 +269,8 @@ def run_code_review(
     from assay.review.runner import ReviewerConfig, run_review
     from assay.review.verdict import format_review_packet
 
+    if new_id_only:
+        refuse_used_id(verification_id, store_db)
     review_client = client if client is not None else _default_review_client(model)
     cfg = ReviewerConfig(
         agent_count=agent_count,
@@ -270,6 +293,8 @@ def run_code_review(
     except LLMClientError as exc:
         raise ServiceError(str(exc)) from exc
 
+    if new_id_only:
+        refuse_used_id(verification_id, store_db)
     packet = format_review_packet(result, task_id=task_id, verification_id=verification_id)
     vid = str(packet["verification_id"])
 
