@@ -101,6 +101,7 @@ def dispatch_verification_tool(tool: str, inp: dict[str, Any], *, store_db: str,
                 store_db=store_db,
                 task_id=inp.get("task_id"),
                 verification_id=inp.get("verification_id"),
+                new_id_only=True,
                 no_docker=bool(inp.get("no_docker", False)),
                 threshold=float(inp.get("threshold", 0.1)),
             )
@@ -125,6 +126,7 @@ def dispatch_verification_tool(tool: str, inp: dict[str, Any], *, store_db: str,
                 store_db=store_db,
                 task_id=inp.get("task_id"),
                 verification_id=inp.get("verification_id"),
+                new_id_only=True,
             )
             return {
                 "result": {

@@ -25,10 +25,13 @@ DEFAULT_DAILY_TICKET_LIMIT = 50
 
 
 def _kind_of(entry: dict[str, object]) -> str:
-    """Stored kind, else inferred: app when project-bound, otherwise service. Never client."""
+    """Stored kind, else inferred: app when project-bound, otherwise service. Never client.
+
+    A stored kind this version doesn't know gets the least access, app.
+    """
     kind = entry.get("kind")
-    if isinstance(kind, str) and kind in KEY_KINDS:
-        return kind
+    if kind is not None:
+        return kind if isinstance(kind, str) and kind in KEY_KINDS else "app"
     return "app" if entry.get("project_id") else "service"
 
 

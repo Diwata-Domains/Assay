@@ -14,6 +14,13 @@
 - website (`app`) keys can only send reports (`/ingest`, `/ping`); verification tools, `GET /baselines` and `/promotions` refuse them
 - no API key of any kind can set, approve or reject a baseline, over `/mcp/v1`, `/mcp/call` or `/baselines/*`; the dashboard and the local `assay baseline` command still can
 - `set_baseline`, `approve_baseline` and `reject_baseline` are gone from the agent contract, and MCP tool lists show only what the calling key may use
+- a key can no longer replace a stored result, an approved baseline included, by reusing its `verification_id`: `run_verification` and `code_review` refuse the id, and `/ingest` keeps the report under a new one
+- a `verification_id` sent to `/ingest` can no longer write files outside the output folder
+- `code_review` refuses a `base` or `head` that starts with `-`, which git read as an option that could write files
+- each `run_verification` works in a folder of its own, so a run can't overwrite another result's image
+
+### Fixed
+- `/ingest` no longer loses a report whose `captured_at` can't be used in a file name
 
 ### Changed
 - `file_ticket` duplicate hints use full-text matching across all projects and include each match's project

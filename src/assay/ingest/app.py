@@ -248,7 +248,13 @@ async def ingest(
     payload: IngestPayload,
     _key: str = Depends(_require_api_key),
 ) -> dict[str, str]:
-    meta_vid = str(payload.metadata.get("verification_id", "")) or None
+    # A report is never lost over its id: one that is taken or malformed is replaced by a new one.
+    from assay.store.ids import id_problem
+
+    meta_vid = payload.metadata.get("verification_id")
+    if meta_vid is not None and id_problem(meta_vid, Path(request.app.state.store_db).expanduser()):
+        logger.info("replacing a verification_id that is malformed or already used")
+        meta_vid = None
     packet = format_sdk_packet(payload, verification_id=meta_vid)
     packet["url"] = payload.url
     if payload.task_id:
@@ -1250,7 +1256,8 @@ def _keys_page(
         "<h1><a href='/'>Assay</a> / API Keys</h1>"
         f"{new_key_html}"
         "<form class='create-form' method='post' action='/keys'>"
-        "<input type='text' name='label' placeholder='Key label (e.g. crm-prod)' required>"
+        "<p>Keys made here are for servers. For a website, use the key button on its project's page.</p>"
+        "<input type='text' name='label' placeholder='Key label (e.g. grain-server)' required>"
         "<button type='submit'>Create key</button>"
         "</form>"
         "<table><thead><tr><th>label</th><th>created</th><th></th></tr></thead>"

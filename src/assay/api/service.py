@@ -16,6 +16,7 @@ browser. Production code passes the default which calls the Docker / direct Play
 from __future__ import annotations
 
 import shutil
+import tempfile
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -26,6 +27,7 @@ from assay.runner import artifacts as _artifacts
 from assay.runner import runner as _runner
 from assay.runner.runner import RunResult
 from assay.store import db as _store
+from assay.store.ids import id_problem
 
 RunnerFn = Callable[[str, str, str, bool], RunResult]
 
@@ -34,10 +36,54 @@ class ServiceError(Exception):
     """Raised when a verification or report request cannot be fulfilled."""
 
 
+def refuse_used_id(verification_id: Optional[str], store_db: str) -> None:
+    """Raise unless the id is absent, or new and well formed."""
+    if verification_id:
+        try:
+            problem = id_problem(verification_id, Path(store_db).expanduser())
+        except _store.StoreError as exc:
+            raise ServiceError(str(exc)) from exc
+        if problem:
+            raise ServiceError(problem)
+
+
 def _default_runner(target: str, suite: str, output_dir: str, no_docker: bool) -> RunResult:
     if no_docker:
         return _runner.run_direct(target, suite=suite, output_dir=output_dir)
     return _runner.run(target, suite=suite, output_dir=output_dir)
+
+
+def _run_and_format(
+    run: Callable[[], RunResult],
+    out: Path,
+    target: str,
+    task_id: Optional[str],
+    verification_id: Optional[str],
+    new_id_only: bool,
+    store_db: str,
+) -> tuple[dict[str, object], _artifacts.ArtifactBundle, str, Optional[Path]]:
+    """Run, then build the packet and copy the screenshot into ``out`` under the packet's id."""
+    run_result = run()
+    try:
+        bundle = _artifacts.collect_artifacts(run_result.output_dir, run_result)
+    except _artifacts.ArtifactError as exc:
+        raise ServiceError(f"failed to read run artifacts: {exc}") from exc
+
+    if new_id_only:
+        refuse_used_id(verification_id, store_db)
+    packet = format_packet(bundle, task_id=task_id, verification_id=verification_id)
+    packet["url"] = bundle.url or target
+    vid = str(packet["verification_id"])
+
+    candidate_png: Optional[Path] = None
+    if bundle.screenshot_path:
+        src = Path(bundle.screenshot_path)
+        if src.exists():
+            dest = out / f"{vid}.png"
+            shutil.copy2(src, dest)
+            packet["artifact_refs"] = [str(dest)]
+            candidate_png = dest
+    return packet, bundle, vid, candidate_png
 
 
 def run_verification(
@@ -52,38 +98,32 @@ def run_verification(
     runner_fn: Optional[RunnerFn] = None,
     compare: bool = True,
     threshold: float = 0.1,
+    new_id_only: bool = False,
 ) -> dict[str, object]:
     """Run a real verification: execute the runner, format + persist a packet, diff baseline.
 
     Returns a structured result dict (the report shape used everywhere):
     ``verification_id``, ``outcome``, ``packet_path``, ``url``, ``task_id``, ``summary``,
     ``artifact_refs``, ``diff`` (when a baseline exists), and ``regression`` (bool).
+
+    With ``new_id_only``, set for every caller that uses an API key, a ``verification_id`` that is
+    already stored is refused. It is checked again after the run, which can take minutes.
     """
     if not target:
         raise ServiceError("target is required")
+    if new_id_only:
+        refuse_used_id(verification_id, store_db)
 
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
 
     run = runner_fn if runner_fn is not None else _default_runner
-    run_result = run(target, suite, output_dir, no_docker)
-    try:
-        bundle = _artifacts.collect_artifacts(run_result.output_dir, run_result)
-    except _artifacts.ArtifactError as exc:
-        raise ServiceError(f"failed to read run artifacts: {exc}") from exc
-
-    packet = format_packet(bundle, task_id=task_id, verification_id=verification_id)
-    packet["url"] = bundle.url or target
-    vid = str(packet["verification_id"])
-
-    candidate_png: Optional[Path] = None
-    if bundle.screenshot_path:
-        src = Path(bundle.screenshot_path)
-        if src.exists():
-            dest = out / f"{vid}.png"
-            shutil.copy2(src, dest)
-            packet["artifact_refs"] = [str(dest)]
-            candidate_png = dest
+    # The runner uses fixed file names, so each run gets a folder of its own: two runs can't mix, and
+    # nothing already in output_dir is overwritten.
+    with tempfile.TemporaryDirectory(prefix=".run-", dir=out.resolve(), ignore_cleanup_errors=True) as run_dir:
+        packet, bundle, vid, candidate_png = _run_and_format(
+            lambda: run(target, suite, run_dir, no_docker), out, target, task_id, verification_id, new_id_only, store_db
+        )
 
     db_path = Path(store_db).expanduser()
     _store.init_db(db_path)
@@ -230,6 +270,7 @@ def run_code_review(
     agent_count: int = 2,
     needs_fix_threshold: int = 1,
     client: Optional[object] = None,
+    new_id_only: bool = False,
 ) -> dict[str, object]:
     """Run the adversarial code-review mode and persist a schema-valid packet.
 
@@ -248,6 +289,8 @@ def run_code_review(
     from assay.review.runner import ReviewerConfig, run_review
     from assay.review.verdict import format_review_packet
 
+    if new_id_only:
+        refuse_used_id(verification_id, store_db)
     review_client = client if client is not None else _default_review_client(model)
     cfg = ReviewerConfig(
         agent_count=agent_count,
@@ -270,6 +313,8 @@ def run_code_review(
     except LLMClientError as exc:
         raise ServiceError(str(exc)) from exc
 
+    if new_id_only:
+        refuse_used_id(verification_id, store_db)
     packet = format_review_packet(result, task_id=task_id, verification_id=verification_id)
     vid = str(packet["verification_id"])
 
