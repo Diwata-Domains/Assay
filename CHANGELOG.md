@@ -9,7 +9,6 @@
 - client setup guide: `docs/agent-ticketing.md`
 - `report_issue` ticket tool: search open tickets in all projects by title, description and comments, then append the report as a sighting (after a yes) or file new (CP-009)
 - tickets count `sightings`; `source` accepts `app` and `page`
-
 - `/mcp/v1` accepts call tokens from the MCP hub (`Authorization: Bearer`) when `ASSAY_CALL_KEYS_URL` is set; the ticket's reporter is the agent the token names
 
 ### Security
