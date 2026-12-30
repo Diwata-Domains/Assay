@@ -10,6 +10,8 @@
 - `report_issue` ticket tool: search open tickets in all projects by title, description and comments, then append the report as a sighting (after a yes) or file new (CP-009)
 - tickets count `sightings`; `source` accepts `app` and `page`
 
+- `/mcp/v1` accepts call tokens from the MCP hub (`Authorization: Bearer`) when `ASSAY_CALL_KEYS_URL` is set; the ticket's reporter is the agent the token names
+
 ### Security
 - website (`app`) keys can only send reports (`/ingest`, `/ping`); verification tools, `GET /baselines` and `/promotions` refuse them
 - no API key of any kind can set, approve or reject a baseline, over `/mcp/v1`, `/mcp/call` or `/baselines/*`; the dashboard and the local `assay baseline` command still can
